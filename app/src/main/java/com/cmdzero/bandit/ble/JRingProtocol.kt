@@ -158,6 +158,17 @@ object JRingProtocol {
                 }
                 DecodedPacket.SleepBlock(ringTs, samples)
             }
+            0x16 -> {
+                val sub = (bytes.getOrNull(1)?.toInt() ?: 0) and 0xFF
+                if (sub == 0xa0) {
+                    val bpms = (2 until bytes.size)
+                        .map { bytes[it].toInt() and 0xFF }
+                        .filter { it in 40..195 }
+                    DecodedPacket.HrHistoryChunk(bpms)
+                } else {
+                    DecodedPacket.Ack("HR history frame 0x16 0x%02X".format(sub))
+                }
+            }
             0x06 -> {
                 val sub = (bytes.getOrNull(1)?.toInt() ?: 0) and 0xFF
                 if (sub == 0x02) DecodedPacket.SelfieTrigger
@@ -197,6 +208,7 @@ sealed interface DecodedPacket {
         val calories: Int
     ) : DecodedPacket
     data class LiveHeartRate(val bpm: Int) : DecodedPacket
+    data class HrHistoryChunk(val bpmSamples: List<Int>) : DecodedPacket
     data object LiveHrComplete : DecodedPacket
     data object Spo2Progress : DecodedPacket
     data class Spo2Result(val percent: Int) : DecodedPacket

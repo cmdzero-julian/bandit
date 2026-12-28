@@ -17,7 +17,9 @@ import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,7 +53,9 @@ data class RingLiveData(
     val connectedAddress: String? = null,
     val batteryPercent: Int? = null,
     val heartRateBpm: Int? = null,
+    val restingHeartRateBpm: Int? = null,
     val hrHistory: List<Int> = emptyList(),
+    val storedHrHistory: List<Int> = emptyList(),
     val spo2Percent: Int? = null,
     val steps: Int = 0,
     val distanceMeters: Int = 0,
@@ -60,6 +64,7 @@ data class RingLiveData(
     val measuringHr: Boolean = false,
     val measuringSpo2: Boolean = false,
     val findingRing: Boolean = false,
+    val rssiDbm: Int? = null,
     val lastSyncLabel: String = "Not synced yet"
 )
 
@@ -84,6 +89,8 @@ class BanditBleManager(private val context: Context) {
 
     private val writeQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
     @Volatile private var writeInFlight = false
+    private var findJob: Job? = null
+    @Volatile private var finderTargetAddress: String? = null
 
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
 
@@ -100,6 +107,14 @@ class BanditBleManager(private val context: Context) {
                 serviceUuids.contains(JRingProtocol.SERVICE_UUID) ||
                 serviceUuids.contains(JRingProtocol.ADV_SERVICE_UUID) ||
                 hasMfg
+
+            val targetAddr = finderTargetAddress
+            if (_liveData.value.findingRing && targetAddr != null && addr.equals(targetAddr, ignoreCase = true)) {
+                _liveData.update { it.copy(rssiDbm = result.rssi) }
+                if (_liveData.value.connectionState == ConnectionState.SCANNING) {
+                    connect(addr, name)
+                }
+            }
 
             _scannedDevices.update { current ->
                 val map = current.associateBy { it.address }.toMutableMap()
@@ -150,6 +165,9 @@ class BanditBleManager(private val context: Context) {
     }
 
     fun disconnect() {
+        findJob?.cancel()
+        findJob = null
+        finderTargetAddress = null
         writeQueue.clear()
         writeInFlight = false
         writeChar = null
@@ -229,6 +247,12 @@ class BanditBleManager(private val context: Context) {
             }
         }
 
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                _liveData.update { it.copy(rssiDbm = rssi) }
+            }
+        }
+
         override fun onCharacteristicRead(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -285,6 +309,34 @@ class BanditBleManager(private val context: Context) {
             enqueue(JRingProtocol.localePacket(), "Set locale en-US")
             enqueue(JRingProtocol.activityQueryPacket(), "Pull daily steps & burn")
             enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline")
+            enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
+        }
+    }
+
+
+    fun hydrateCachedStats(
+        name: String?,
+        address: String?,
+        battery: Int?,
+        hr: Int?,
+        rhr: Int?,
+        spo2: Int?,
+        steps: Int,
+        distMeters: Int,
+        calories: Int
+    ) {
+        _liveData.update { cur ->
+            cur.copy(
+                connectedName = cur.connectedName ?: name,
+                connectedAddress = cur.connectedAddress ?: address,
+                batteryPercent = cur.batteryPercent ?: battery,
+                heartRateBpm = cur.heartRateBpm ?: hr,
+                restingHeartRateBpm = cur.restingHeartRateBpm ?: rhr,
+                spo2Percent = cur.spo2Percent ?: spo2,
+                steps = maxOf(cur.steps, steps),
+                distanceMeters = maxOf(cur.distanceMeters, distMeters),
+                calories = maxOf(cur.calories, calories)
+            )
         }
     }
 
@@ -294,6 +346,7 @@ class BanditBleManager(private val context: Context) {
         enqueue(JRingProtocol.timeSyncPacket(), "Sync ring clock")
         enqueue(JRingProtocol.activityQueryPacket(), "Pull daily activity")
         enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline")
+            enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
     }
 
     fun syncClock() {
@@ -332,13 +385,38 @@ class BanditBleManager(private val context: Context) {
         enqueue(JRingProtocol.spo2Packet(false), "Stop SpO₂ scan")
     }
 
-    fun findMyRing() {
+    fun startFindingRing(savedAddress: String? = null) {
+        findJob?.cancel()
+        finderTargetAddress = savedAddress ?: _liveData.value.connectedAddress
         _liveData.update { it.copy(findingRing = true) }
-        enqueue(JRingProtocol.findRingPacket(0x0a), "Find My Ring blink (0x04 0x0a)")
-        scope.launch {
-            delay(3_000)
-            _liveData.update { it.copy(findingRing = false) }
+
+        if (_liveData.value.connectionState != ConnectionState.CONNECTED && finderTargetAddress != null) {
+            startScan()
         }
+
+        findJob = scope.launch {
+            var tick = 0
+            while (isActive && _liveData.value.findingRing) {
+                if (_liveData.value.connectionState == ConnectionState.CONNECTED) {
+                    runCatching { gatt?.readRemoteRssi() }
+                    if (tick % 4 == 0) {
+                        enqueue(JRingProtocol.findRingPacket(0x0a), "Find My Ring continuous blink")
+                    }
+                    tick++
+                }
+                delay(750)
+            }
+        }
+    }
+
+    fun stopFindingRing() {
+        findJob?.cancel()
+        findJob = null
+        finderTargetAddress = null
+        if (_liveData.value.connectionState == ConnectionState.SCANNING) {
+            stopScan()
+        }
+        _liveData.update { it.copy(findingRing = false) }
     }
 
     fun setAutoHrInterval(intervalMinutes: Int) {
@@ -410,10 +488,28 @@ class BanditBleManager(private val context: Context) {
             }
             is DecodedPacket.LiveHeartRate -> {
                 _liveData.update { cur ->
-                    val updated = (cur.hrHistory + decoded.bpm).takeLast(14)
-                    cur.copy(heartRateBpm = decoded.bpm, hrHistory = updated)
+                    val updated = (cur.hrHistory + decoded.bpm).takeLast(32)
+                    cur.copy(
+                        heartRateBpm = decoded.bpm,
+                        hrHistory = updated,
+                        restingHeartRateBpm = computeRestingHr(updated)
+                    )
                 }
                 "Live HR: ${decoded.bpm} bpm"
+            }
+            is DecodedPacket.HrHistoryChunk -> {
+                if (decoded.bpmSamples.isNotEmpty()) {
+                    _liveData.update { cur ->
+                        val merged = (cur.hrHistory + decoded.bpmSamples).takeLast(48)
+                        cur.copy(
+                            heartRateBpm = cur.heartRateBpm ?: decoded.bpmSamples.lastOrNull(),
+                            hrHistory = merged,
+                            storedHrHistory = (cur.storedHrHistory + decoded.bpmSamples).takeLast(48),
+                            restingHeartRateBpm = computeRestingHr(merged)
+                        )
+                    }
+                }
+                "Stored HR chunk (${decoded.bpmSamples.size} samples)"
             }
             is DecodedPacket.LiveHrComplete -> {
                 _liveData.update { it.copy(measuringHr = false) }
@@ -443,6 +539,14 @@ class BanditBleManager(private val context: Context) {
             is DecodedPacket.Unknown -> decoded.note
         }
         addLog("RX", JRingProtocol.toHex(value), note)
+    }
+
+    private fun computeRestingHr(samples: List<Int>): Int? {
+        val valid = samples.filter { it in 40..120 }.sorted()
+        if (valid.isEmpty()) return null
+        // 15th percentile of quiet HR samples approximates resting baseline without single-outlier skew
+        val idx = ((valid.size - 1) * 0.15).toInt().coerceIn(0, valid.lastIndex)
+        return valid[idx]
     }
 
     private fun addLog(dir: String, hex: String, note: String) {

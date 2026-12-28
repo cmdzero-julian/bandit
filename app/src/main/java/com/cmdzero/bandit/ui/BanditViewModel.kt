@@ -9,8 +9,12 @@ import com.cmdzero.bandit.ble.PacketLogEntry
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.ScannedRing
 import com.cmdzero.bandit.ble.SleepStageSample
+import com.cmdzero.bandit.data.ActivitySnapshot
+import com.cmdzero.bandit.data.DailyTrendPoint
 import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
+import com.cmdzero.bandit.health.BanditSyncWorker
+import com.cmdzero.bandit.health.BatteryNotifier
 import com.cmdzero.bandit.health.HealthConnectManager
 import com.cmdzero.bandit.health.HealthSyncOptions
 import kotlinx.coroutines.delay
@@ -18,11 +22,37 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+
+
+enum class SportOption(val label: String, val exerciseType: Int) {
+    FUTSAL("Futsal", ExerciseSessionRecord.EXERCISE_TYPE_SOCCER),
+    RUNNING("Run", ExerciseSessionRecord.EXERCISE_TYPE_RUNNING),
+    WALKING("Walk", ExerciseSessionRecord.EXERCISE_TYPE_WALKING),
+    STRENGTH("Gym", ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING),
+    HIIT("HIIT", ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING),
+    CYCLING("Ride", ExerciseSessionRecord.EXERCISE_TYPE_BIKING)
+}
+
+
+data class RecoveryBreakdown(
+    val sleepScore: Int?,
+    val readinessScore: Int?,
+    val strainScore: Int,
+    val statusLabel: String,
+    val rhrBpm: Int?,
+    val rhrBaseline7d: Int?,
+    val deepSleepPct: Int?,
+    val spo2Pct: Int?
+)
 
 data class SyncLogItem(
     val time: String,
@@ -48,10 +78,15 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     private val _hcGranted = MutableStateFlow(false)
     val hcGranted: StateFlow<Boolean> = _hcGranted.asStateFlow()
 
+    private val _isEstimatingBp = MutableStateFlow(false)
+    val isEstimatingBp: StateFlow<Boolean> = _isEstimatingBp.asStateFlow()
+
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
     private val _lastSyncTime = MutableStateFlow("Not synced yet")
+    private val _themeModeOverride = MutableStateFlow<String?>(null)
+    val themeModeOverride: StateFlow<String?> = _themeModeOverride.asStateFlow()
     val lastSyncTime: StateFlow<String> = _lastSyncTime.asStateFlow()
 
     private val _syncHistory = MutableStateFlow<List<SyncLogItem>>(emptyList())
@@ -64,6 +99,140 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshHealthConnectStatus()
+        viewModelScope.launch {
+            // Hydrate persisted stats immediately so closing/reopening never wipes the dashboard
+            val s = prefs.settingsFlow.first()
+            bleManager.hydrateCachedStats(
+                name = s.savedRingName,
+                address = s.savedRingAddress,
+                battery = s.cachedBattery,
+                hr = s.cachedHr,
+                rhr = s.cachedRhr,
+                spo2 = s.cachedSpo2,
+                steps = s.cachedSteps,
+                distMeters = s.cachedDistMeters,
+                calories = s.cachedCalories
+            )
+            if (s.cachedLastSyncTime != "Not synced yet") {
+                _lastSyncTime.value = s.cachedLastSyncTime
+            }
+            BanditSyncWorker.schedule(getApplication(), s.syncCadence)
+            if (s.autoReconnect && s.savedRingAddress != null && liveData.value.connectionState == ConnectionState.DISCONNECTED) {
+                bleManager.connect(s.savedRingAddress, s.savedRingName ?: "Anko Ring")
+            }
+        }
+        viewModelScope.launch {
+            bleManager.liveData.collect { d ->
+                val rhr = d.restingHeartRateBpm
+                if (rhr != null) {
+                    prefs.recordDailyRhr(LocalDate.now().toString(), rhr)
+                }
+                if (d.steps > 0 || d.distanceMeters > 0 || d.heartRateBpm != null) {
+                    prefs.recordActivitySnapshot(
+                        epochSec = Instant.now().epochSecond,
+                        steps = d.steps,
+                        distanceMeters = d.distanceMeters,
+                        calories = d.calories,
+                        heartRateBpm = d.heartRateBpm
+                    )
+                }
+                val todayIso = LocalDate.now().toString()
+                val rec = computeRecovery(d, settings.value)
+                val sleepMin = d.sleepBlocks.size * 15
+                if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
+                    prefs.recordDailyTrend(
+                        DailyTrendPoint(
+                            dateIso = todayIso,
+                            sleepMinutes = sleepMin,
+                            readinessScore = rec.readinessScore ?: 0,
+                            rhrBpm = rec.rhrBpm ?: 0,
+                            strainScore = rec.strainScore,
+                            steps = d.steps
+                        )
+                    )
+                }
+                prefs.saveCachedStats(
+                    battery = d.batteryPercent,
+                    hr = d.heartRateBpm,
+                    rhr = d.restingHeartRateBpm,
+                    spo2 = d.spo2Percent,
+                    steps = d.steps,
+                    distMeters = d.distanceMeters,
+                    calories = d.calories
+                )
+                val bat = d.batteryPercent
+                if (bat != null && bat <= BatteryNotifier.LOW_THRESHOLD_PCT && !settings.value.lowBatteryNotified) {
+                    BatteryNotifier.sendLowBatteryAlert(getApplication(), bat)
+                    prefs.setLowBatteryNotified(true)
+                } else if (bat != null && bat > BatteryNotifier.RESET_THRESHOLD_PCT && settings.value.lowBatteryNotified) {
+                    prefs.setLowBatteryNotified(false)
+                }
+            }
+        }
+    }
+
+    fun computeRecovery(live: RingLiveData, s: BanditSettings): RecoveryBreakdown {
+        val totalSleepMin = live.sleepBlocks.size * 15
+        val deepMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+        val deepPct = if (totalSleepMin > 0) ((deepMin * 100f) / totalSleepMin).toInt() else null
+
+        val sleepScore: Int? = if (totalSleepMin > 0) {
+            val durScore = ((totalSleepMin / 450f) * 100f).coerceIn(0f, 100f) // 7.5h target
+            val deepScore = (((deepPct ?: 0) / 22f) * 100f).coerceIn(0f, 100f)
+            (durScore * 0.72f + deepScore * 0.28f).toInt().coerceIn(0, 100)
+        } else null
+
+        val rhrEntries = s.rhrHistoryCsv.split(",").mapNotNull { e ->
+            val parts = e.split(":")
+            if (parts.size == 2) parts[1].toIntOrNull() else null
+        }
+        val baseline7d = if (rhrEntries.isNotEmpty()) rhrEntries.average().toInt() else null
+        val rhr = live.restingHeartRateBpm
+        val rhrScore: Int? = when {
+            rhr != null && baseline7d != null -> (88 - (rhr - baseline7d) * 5).coerceIn(30, 100)
+            rhr != null -> (100 - ((rhr - 55).coerceAtLeast(0) * 2)).coerceIn(40, 96)
+            else -> null
+        }
+
+        val spo2 = live.spo2Percent
+        val spo2Score: Int? = spo2?.let {
+            when {
+                it >= 97 -> 96
+                it >= 95 -> 84
+                else -> 65
+            }
+        }
+
+        val readinessParts = buildList {
+            rhrScore?.let { add(it to 0.45f) }
+            sleepScore?.let { add(it to 0.40f) }
+            spo2Score?.let { add(it to 0.15f) }
+        }
+        val readinessScore: Int? = if (readinessParts.isNotEmpty()) {
+            val wSum = readinessParts.sumOf { it.second.toDouble() }.toFloat()
+            (readinessParts.sumOf { (it.first * it.second).toDouble() }.toFloat() / wSum).toInt().coerceIn(0, 100)
+        } else null
+
+        val strainScore = ((live.steps / 8000f) * 85f + (live.calories / 500f) * 15f).toInt().coerceIn(0, 100)
+
+        val statusLabel = when {
+            readinessScore == null -> if (live.connectionState == ConnectionState.CONNECTED) "Collecting" else "Idle"
+            readinessScore >= 85 -> "Peak"
+            readinessScore >= 70 -> "Ready"
+            readinessScore >= 55 -> "Moderate"
+            else -> "Recover"
+        }
+
+        return RecoveryBreakdown(
+            sleepScore = sleepScore,
+            readinessScore = readinessScore,
+            strainScore = strainScore,
+            statusLabel = statusLabel,
+            rhrBpm = rhr,
+            rhrBaseline7d = baseline7d,
+            deepSleepPct = deepPct,
+            spo2Pct = spo2
+        )
     }
 
     fun refreshHealthConnectStatus() {
@@ -116,6 +285,16 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         showToast("Ring disconnected")
     }
 
+    fun toggleFindMyRing() {
+        if (liveData.value.findingRing) {
+            bleManager.stopFindingRing()
+            showToast("Stopped Find My Ring")
+        } else {
+            bleManager.startFindingRing(settings.value.savedRingAddress)
+            showToast("Finding ring: live RSSI + continuous blink")
+        }
+    }
+
     fun syncToGoogleNow() {
         if (_isSyncing.value) return
         viewModelScope.launch {
@@ -129,6 +308,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 data = liveData.value,
                 options = HealthSyncOptions(
                     syncHeartRate = s.syncHeartRate,
+                    syncRestingHeartRate = s.syncRestingHeartRate,
                     syncSpo2 = s.syncSpo2,
                     syncSleep = s.syncSleep,
                     syncSteps = s.syncSteps,
@@ -139,6 +319,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             if (result.success) {
                 val nowStr = LocalTime.now().format(shortTimeFmt)
                 _lastSyncTime.value = nowStr
+                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
                 if (result.recordsWritten > 0) {
                     _syncHistory.update { cur ->
                         (listOf(SyncLogItem(nowStr, result.recordsWritten, result.summary)) + cur).take(10)
@@ -154,8 +335,22 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggleDarkMode() {
-        viewModelScope.launch { prefs.setDarkMode(!settings.value.darkMode) }
+    fun cycleThemeMode() {
+        val current = _themeModeOverride.value ?: settings.value.themeMode
+        val next = when (current) {
+            "system" -> "light"
+            "light" -> "dark"
+            else -> "system"
+        }
+        _themeModeOverride.value = next
+        viewModelScope.launch { prefs.setThemeMode(next) }
+        showToast(
+            when (next) {
+                "system" -> "Theme: Follow System"
+                "light" -> "Theme: Light"
+                else -> "Theme: Dark"
+            }
+        )
     }
 
     fun setAutoHrInterval(minutes: Int) {
@@ -184,11 +379,209 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSyncCadence(cadence: String) {
         viewModelScope.launch { prefs.setSyncCadence(cadence) }
-        showToast("Google sync cadence: $cadence")
+        BanditSyncWorker.schedule(getApplication(), cadence)
+        showToast("Background Google sync: $cadence")
     }
 
     fun setSyncToggle(key: String, enabled: Boolean) {
         viewModelScope.launch { prefs.setSyncToggle(key, enabled) }
+    }
+
+
+    fun startSportSession(sport: SportOption) {
+        viewModelScope.launch {
+            if (liveData.value.connectionState == ConnectionState.CONNECTED) {
+                bleManager.pullAllData()
+                delay(700)
+            }
+            val d = liveData.value
+            prefs.startWorkout(
+                sport = sport.name,
+                startEpoch = Instant.now().epochSecond,
+                steps = d.steps,
+                distMeters = d.distanceMeters,
+                cals = d.calories
+            )
+            showToast("${sport.label} started — leave phone in bag, ring tracks delta")
+        }
+    }
+
+    fun finishSportSession() {
+        val s = settings.value
+        val sportName = s.activeWorkoutSport ?: return
+        val sport = runCatching { SportOption.valueOf(sportName) }.getOrDefault(SportOption.FUTSAL)
+        val startInstant = Instant.ofEpochSecond(s.activeWorkoutStartEpoch.coerceAtLeast(1L))
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            if (liveData.value.connectionState == ConnectionState.CONNECTED) {
+                bleManager.pullAllData()
+                delay(1400)
+            } else if (s.savedRingAddress != null) {
+                bleManager.connect(s.savedRingAddress, s.savedRingName ?: "Anko Ring")
+                var waited = 0
+                while (waited < 6000 && liveData.value.connectionState != ConnectionState.CONNECTED) {
+                    delay(300)
+                    waited += 300
+                }
+                if (liveData.value.connectionState == ConnectionState.CONNECTED) {
+                    delay(2000)
+                }
+            }
+
+            val endInstant = Instant.now()
+            val d = liveData.value
+            val deltaSteps = (d.steps - s.activeWorkoutStartSteps).coerceAtLeast(0)
+            val deltaDist = (d.distanceMeters - s.activeWorkoutStartDist).coerceAtLeast(0)
+            val deltaCals = (d.calories - s.activeWorkoutStartCals).coerceAtLeast(0)
+
+            val res = healthConnect.writeWorkoutSession(
+                sportTitle = sport.label,
+                exerciseType = sport.exerciseType,
+                startTime = startInstant,
+                endTime = endInstant,
+                deltaSteps = deltaSteps,
+                deltaDistanceMeters = deltaDist,
+                deltaCalories = deltaCals,
+                hrSamples = buildWindowHrSamples(d, startInstant, endInstant, s.autoHrIntervalMinutes)
+            )
+            prefs.clearWorkout()
+            _isSyncing.value = false
+            if (res.success) {
+                val nowStr = LocalTime.now().format(shortTimeFmt)
+                _lastSyncTime.value = nowStr
+                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
+                _syncHistory.update { cur ->
+                    (listOf(SyncLogItem(nowStr, res.recordsWritten, res.summary)) + cur).take(10)
+                }
+                showToast("Saved ${res.summary} → Google Fit")
+            } else {
+                showToast(res.summary)
+            }
+        }
+    }
+
+
+    fun estimatePastWindowDelta(startMinutesAgo: Int, durationMinutes: Int): Triple<Int, Int, Int> {
+        val nowSec = Instant.now().epochSecond
+        val startSec = nowSec - startMinutesAgo * 60L
+        val endSec = (startSec + durationMinutes * 60L).coerceAtMost(nowSec)
+        val snaps = BanditPreferences.parseSnapshots(settings.value.snapshotsCsv)
+        if (snaps.size < 2) {
+            // Fallback to live delta if only 1 snapshot exists
+            return Triple(0, 0, 0)
+        }
+        val startSnap = snaps.minByOrNull { kotlin.math.abs(it.epochSec - startSec) } ?: snaps.first()
+        val endSnap = snaps.minByOrNull { kotlin.math.abs(it.epochSec - endSec) } ?: snaps.last()
+        val dSteps = (endSnap.steps - startSnap.steps).coerceAtLeast(0)
+        val dDist = (endSnap.distanceMeters - startSnap.distanceMeters).coerceAtLeast(0)
+        val dCals = (endSnap.calories - startSnap.calories).coerceAtLeast(0)
+        return Triple(dSteps, dDist, dCals)
+    }
+
+    fun logPastSportSession(sport: SportOption, startMinutesAgo: Int, durationMinutes: Int) {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val nowSec = Instant.now().epochSecond
+            val startSec = nowSec - startMinutesAgo * 60L
+            val endSec = (startSec + durationMinutes * 60L).coerceAtMost(nowSec)
+            val snaps = BanditPreferences.parseSnapshots(settings.value.snapshotsCsv)
+            val (dSteps, dDist, dCals) = estimatePastWindowDelta(startMinutesAgo, durationMinutes)
+            val snapHrs = snaps
+                .filter { it.epochSec in (startSec - 1800L)..(endSec + 1800L) && it.heartRateBpm != null }
+                .map { Instant.ofEpochSecond(it.epochSec.coerceIn(startSec, endSec)) to it.heartRateBpm!! }
+            val windowHrs = if (snapHrs.size >= 2) snapHrs else buildWindowHrSamples(
+                liveData.value,
+                Instant.ofEpochSecond(startSec),
+                Instant.ofEpochSecond(endSec),
+                settings.value.autoHrIntervalMinutes
+            )
+
+            val res = healthConnect.writeWorkoutSession(
+                sportTitle = sport.label,
+                exerciseType = sport.exerciseType,
+                startTime = Instant.ofEpochSecond(startSec),
+                endTime = Instant.ofEpochSecond(endSec),
+                deltaSteps = dSteps,
+                deltaDistanceMeters = dDist,
+                deltaCalories = dCals,
+                hrSamples = windowHrs
+            )
+            _isSyncing.value = false
+            if (res.success) {
+                val nowStr = LocalTime.now().format(shortTimeFmt)
+                _lastSyncTime.value = nowStr
+                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
+                _syncHistory.update { cur ->
+                    (listOf(SyncLogItem(nowStr, res.recordsWritten, "Backdated: ${res.summary}")) + cur).take(10)
+                }
+                showToast("Logged past ${res.summary} → Google Fit")
+            } else {
+                showToast(res.summary)
+            }
+        }
+    }
+
+
+    private fun buildWindowHrSamples(
+        d: RingLiveData,
+        start: Instant,
+        end: Instant,
+        intervalMinutes: Int
+    ): List<Pair<Instant, Int>> {
+        val stepSec = (intervalMinutes.coerceAtLeast(10)) * 60L
+        val pool = d.storedHrHistory.ifEmpty { d.hrHistory }
+        if (pool.isEmpty()) return emptyList()
+        val durationSec = (end.epochSecond - start.epochSecond).coerceAtLeast(60L)
+        val count = ((durationSec / stepSec).toInt() + 1).coerceIn(1, pool.size)
+        val slice = pool.takeLast(count)
+        return slice.mapIndexed { idx, bpm ->
+            val t = Instant.ofEpochSecond((start.epochSecond + idx * stepSec).coerceAtMost(end.epochSecond))
+            t to bpm
+        }
+    }
+
+    fun cancelSportSession() {
+        viewModelScope.launch {
+            prefs.clearWorkout()
+            showToast("Workout session discarded")
+        }
+    }
+
+
+    /**
+     * In-app-only rough optical pulse-wave estimate for blood pressure.
+     * Deliberately NOT written to Health Connect / Google Fit.
+     */
+    fun runEstimatedBpCheck() {
+        if (_isEstimatingBp.value) return
+        viewModelScope.launch {
+            _isEstimatingBp.value = true
+            val wasConnected = liveData.value.connectionState == ConnectionState.CONNECTED
+            if (wasConnected) {
+                bleManager.startLiveHeartRate()
+                delay(4_500)
+                bleManager.stopLiveHeartRate()
+            } else {
+                delay(600)
+            }
+            val d = liveData.value
+            val hr = d.heartRateBpm ?: d.restingHeartRateBpm
+            if (hr == null) {
+                _isEstimatingBp.value = false
+                showToast("Connect ring or take a Heart Rate reading first")
+                return@launch
+            }
+            val baseline = d.restingHeartRateBpm ?: 64
+            // Rough empirical trend estimate relative to resting HR (explicitly marked inaccurate in UI)
+            val delta = (hr - baseline).coerceIn(-12, 35)
+            val sys = (116 + (delta * 0.65)).toInt().coerceIn(96, 155)
+            val dia = (76 + (delta * 0.35)).toInt().coerceIn(60, 100)
+            val timeLabel = LocalTime.now().format(shortTimeFmt)
+            prefs.recordEstimatedBp(sys, dia, timeLabel)
+            _isEstimatingBp.value = false
+            showToast("Est. BP: $sys/$dia mmHg (in-app rough trend only)")
+        }
     }
 
     fun buildExportJson(): String {

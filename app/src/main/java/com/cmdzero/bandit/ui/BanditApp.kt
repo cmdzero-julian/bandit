@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LightMode
@@ -70,10 +71,13 @@ import com.cmdzero.bandit.ble.PacketLogEntry
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.ScannedRing
 import com.cmdzero.bandit.ble.SleepStageSample
+import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
+import com.cmdzero.bandit.data.DailyTrendPoint
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
+import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
@@ -86,6 +90,7 @@ fun BanditApp(
     hasBlePermissions: Boolean,
     onRequestBlePermissions: () -> Unit,
     onRequestHealthPermissions: () -> Unit,
+    onOpenGoogleFit: () -> Unit,
     onShareJson: (String) -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -96,6 +101,9 @@ fun BanditApp(
     val hcAvailable by viewModel.hcAvailable.collectAsState()
     val hcGranted by viewModel.hcGranted.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val isEstimatingBp by viewModel.isEstimatingBp.collectAsState()
+    val themeOverride by viewModel.themeModeOverride.collectAsState()
+    val themeMode = themeOverride ?: settings.themeMode
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
     val syncHistory by viewModel.syncHistory.collectAsState()
     val toast by viewModel.toastMessage.collectAsState()
@@ -122,30 +130,14 @@ fun BanditApp(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Bandit",
-                            fontFamily = GeistSans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 24.sp,
-                            letterSpacing = (-0.6).sp,
-                            color = c.textPrimary
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.bgPill)
-                                .border(1.dp, c.borderSubtle, CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "v0.1",
-                                fontFamily = GeistMono,
-                                fontSize = 11.sp,
-                                color = c.textSecondary
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Bandit",
+                        fontFamily = GeistSans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 28.sp,
+                        letterSpacing = (-0.8).sp,
+                        color = c.textPrimary
+                    )
                     Text(
                         text = todayLabel,
                         fontFamily = GeistSans,
@@ -162,11 +154,15 @@ fun BanditApp(
                             .clip(CircleShape)
                             .background(c.bgPill)
                             .border(1.dp, c.borderSubtle, CircleShape)
-                            .clickable { viewModel.toggleDarkMode() },
+                            .clickable { viewModel.cycleThemeMode() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (settings.darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                            imageVector = when (themeMode) {
+                                "light" -> Icons.Rounded.LightMode
+                                "dark" -> Icons.Rounded.DarkMode
+                                else -> Icons.Rounded.BrightnessAuto
+                            },
                             contentDescription = "Toggle theme",
                             tint = c.textSecondary,
                             modifier = Modifier.size(16.dp)
@@ -233,8 +229,10 @@ fun BanditApp(
                                 isFoldWide = isFoldWide,
                                 live = live,
                                 settings = settings,
+                                recovery = viewModel.computeRecovery(live, settings),
                                 hcGranted = hcGranted,
                                 isSyncing = isSyncing,
+                                isEstimatingBp = isEstimatingBp,
                                 lastSyncTime = lastSyncTime,
                                 onSyncNow = {
                                     if (!hcGranted) onRequestHealthPermissions()
@@ -255,7 +253,19 @@ fun BanditApp(
                                         viewModel.reconnectSavedRing()
                                     } else if (live.measuringSpo2) viewModel.bleManager.stopSpo2Measurement()
                                     else viewModel.bleManager.startSpo2Measurement()
-                                }
+                                },
+                                onStartWorkout = { sport -> viewModel.startSportSession(sport) },
+                                onFinishWorkout = {
+                                    if (!hcGranted) onRequestHealthPermissions()
+                                    else viewModel.finishSportSession()
+                                },
+                                onEstimateBp = { viewModel.runEstimatedBpCheck() },
+                                onCancelWorkout = { viewModel.cancelSportSession() },
+                                onLogPastWorkout = { sport, startAgo, dur ->
+                                    if (!hcGranted) onRequestHealthPermissions()
+                                    else viewModel.logPastSportSession(sport, startAgo, dur)
+                                },
+                                previewPastWindow = { startAgo, dur -> viewModel.estimatePastWindowDelta(startAgo, dur) }
                             )
 
                             BanditTab.SYNC -> GoogleSyncScreen(
@@ -264,6 +274,7 @@ fun BanditApp(
                                 hcAvailable = hcAvailable,
                                 hcGranted = hcGranted,
                                 isSyncing = isSyncing,
+                                isEstimatingBp = isEstimatingBp,
                                 lastSyncTime = lastSyncTime,
                                 syncHistory = syncHistory,
                                 live = live,
@@ -271,6 +282,7 @@ fun BanditApp(
                                 onSyncNow = { viewModel.syncToGoogleNow() },
                                 onCadenceChange = { viewModel.setSyncCadence(it) },
                                 onToggleMetric = { key, on -> viewModel.setSyncToggle(key, on) },
+                                onOpenGoogleFit = onOpenGoogleFit,
                                 onExportJson = { onShareJson(viewModel.buildExportJson()) }
                             )
 
@@ -285,7 +297,7 @@ fun BanditApp(
                                 onStartScan = { viewModel.startScan() },
                                 onConnectRing = { viewModel.connectToRing(it) },
                                 onDisconnect = { viewModel.disconnectRing() },
-                                onFindRing = { viewModel.bleManager.findMyRing() },
+                                onFindRing = { viewModel.toggleFindMyRing() },
                                 onSyncClock = { viewModel.bleManager.syncClock(); viewModel.showToast("Clock sync sent to ring") },
                                 onAutoHrChange = { viewModel.setAutoHrInterval(it) },
                                 onSelfieChange = { viewModel.setSelfieGesture(it) },
@@ -333,14 +345,16 @@ fun BanditApp(
             }
         }
 
-        // Floating Bevel Bottom Dock
+        // Clean iOS-style bottom tab bar
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .background(c.bgCanvas.copy(alpha = 0.94f))
+                .border(0.5.dp, c.borderSubtle)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            BevelCard(cornerRadius = 22.dp, contentPadding = PaddingValues(6.dp)) {
+            Box(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -383,25 +397,24 @@ private fun DockItem(
     val c = LocalBanditColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) c.bgPill else Color.Transparent)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) c.textPrimary else c.textSecondary,
-            modifier = Modifier.size(18.dp)
+            tint = if (selected) c.accentGoogle else c.textTertiary,
+            modifier = Modifier.size(21.dp)
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             fontFamily = GeistSans,
-            fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
-            color = if (selected) c.textPrimary else c.textSecondary
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 10.sp,
+            color = if (selected) c.accentGoogle else c.textTertiary
         )
     }
 }
@@ -409,8 +422,8 @@ private fun DockItem(
 @Composable
 private fun BevelCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
-    contentPadding: PaddingValues = PaddingValues(18.dp),
+    cornerRadius: Dp = 20.dp,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable () -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -418,10 +431,7 @@ private fun BevelCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
         color = c.bgCard,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(listOf(c.borderBevelTop, c.borderSubtle))
-        )
+        border = BorderStroke(0.5.dp, c.borderSubtle)
     ) {
         Box(modifier = Modifier.padding(contentPadding)) {
             content()
@@ -434,22 +444,31 @@ private fun TodayScreen(
     isFoldWide: Boolean,
     live: RingLiveData,
     settings: BanditSettings,
+    recovery: RecoveryBreakdown,
     hcGranted: Boolean,
     isSyncing: Boolean,
+    isEstimatingBp: Boolean,
     lastSyncTime: String,
     onSyncNow: () -> Unit,
     onMeasureHr: () -> Unit,
-    onMeasureSpo2: () -> Unit
+    onMeasureSpo2: () -> Unit,
+    onStartWorkout: (SportOption) -> Unit,
+    onFinishWorkout: () -> Unit,
+    onEstimateBp: () -> Unit,
+    onCancelWorkout: () -> Unit,
+    onLogPastWorkout: (SportOption, Int, Int) -> Unit,
+    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
 ) {
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            DailyOverviewCard(live)
+            DailyOverviewCard(live, recovery)
             HealthConnectQuickCard(
                 hcGranted = hcGranted,
                 isSyncing = isSyncing,
                 lastSyncTime = lastSyncTime,
                 activeMetricsCount = listOf(
                     settings.syncHeartRate,
+                    settings.syncRestingHeartRate,
                     settings.syncSpo2,
                     settings.syncSleep,
                     settings.syncSteps,
@@ -457,15 +476,35 @@ private fun TodayScreen(
                 ).count { it },
                 onSyncNow = onSyncNow
             )
+            SportSessionCard(
+                live = live,
+                settings = settings,
+                isSyncing = isSyncing,
+                onStartWorkout = onStartWorkout,
+                onFinishWorkout = onFinishWorkout,
+                onCancelWorkout = onCancelWorkout,
+                onLogPastWorkout = onLogPastWorkout,
+                previewPastWindow = previewPastWindow
+            )
         }
     }
     val right: @Composable () -> Unit = {
-        HealthMonitorGrid(
-            live = live,
-            metricUnits = settings.metricUnits,
-            onMeasureHr = onMeasureHr,
-            onMeasureSpo2 = onMeasureSpo2
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            HealthMonitorGrid(
+                live = live,
+                settings = settings,
+                isEstimatingBp = isEstimatingBp,
+                metricUnits = settings.metricUnits,
+                onMeasureHr = onMeasureHr,
+                onMeasureSpo2 = onMeasureSpo2,
+                onEstimateBp = onEstimateBp
+            )
+            SevenDayTrendsCard(
+                trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
+                live = live,
+                recovery = recovery
+            )
+        }
     }
 
     if (isFoldWide) {
@@ -482,14 +521,19 @@ private fun TodayScreen(
 }
 
 @Composable
-private fun DailyOverviewCard(live: RingLiveData) {
+private fun DailyOverviewCard(live: RingLiveData, recovery: RecoveryBreakdown) {
     val c = LocalBanditColors.current
     val sleepMinutes = live.sleepBlocks.size * 15
-    val sleepPct = ((sleepMinutes / 480f) * 100f).coerceIn(0f, 100f)
-    val sleepSub = if (sleepMinutes > 0) "${sleepMinutes / 60}h ${sleepMinutes % 60}m" else "No data"
-    val hrVal = live.heartRateBpm
-    val vitalsPct = if (hrVal != null) 84f else 0f
-    val stepPct = ((live.steps / 8000f) * 100f).coerceIn(0f, 100f)
+    val sleepSub = if (sleepMinutes > 0) "${sleepMinutes / 60}h ${sleepMinutes % 60}m" else "No sleep"
+    val rhrDeltaText = if (recovery.rhrBpm != null && recovery.rhrBaseline7d != null) {
+        val diff = recovery.rhrBpm - recovery.rhrBaseline7d
+        val sign = if (diff > 0) "+" else ""
+        "RHR ${recovery.rhrBpm} (${sign}${diff} vs 7d)"
+    } else if (recovery.rhrBpm != null) {
+        "RHR ${recovery.rhrBpm} bpm"
+    } else {
+        "RHR pending"
+    }
 
     BevelCard {
         Column {
@@ -499,9 +543,15 @@ private fun DailyOverviewCard(live: RingLiveData) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("Daily Overview", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                    Text("Daily Readiness", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                     Text(
-                        text = if (live.connectionState == ConnectionState.CONNECTED) "Ring connected" else "Ready to sync",
+                        text = when (recovery.statusLabel) {
+                            "Peak" -> "Primed for high output"
+                            "Ready" -> "Good balance today"
+                            "Moderate" -> "Pace your effort"
+                            "Recover" -> "Prioritise rest today"
+                            else -> if (live.connectionState == ConnectionState.CONNECTED) "Gathering baseline…" else "Connect ring to score"
+                        },
                         fontFamily = GeistSans,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -515,10 +565,15 @@ private fun DailyOverviewCard(live: RingLiveData) {
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (live.connectionState == ConnectionState.CONNECTED) "Live" else "Idle",
+                        text = recovery.statusLabel,
                         fontFamily = GeistMono,
                         fontSize = 11.sp,
-                        color = if (live.connectionState == ConnectionState.CONNECTED) c.accentVitals else c.textSecondary
+                        color = when (recovery.statusLabel) {
+                            "Peak", "Ready" -> c.accentVitals
+                            "Moderate" -> c.accentActivity
+                            "Recover" -> c.accentSleep
+                            else -> c.textSecondary
+                        }
                     )
                 }
             }
@@ -529,27 +584,58 @@ private fun DailyOverviewCard(live: RingLiveData) {
             ) {
                 CircularGauge(
                     label = "Sleep",
-                    valueText = if (sleepMinutes > 0) "${sleepPct.roundToInt()}%" else "—",
+                    valueText = recovery.sleepScore?.let { "$it%" } ?: "—",
                     subText = sleepSub,
-                    progress = sleepPct / 100f,
+                    progress = (recovery.sleepScore ?: 0) / 100f,
                     accent = c.accentSleep
                 )
                 CircularGauge(
-                    label = "Vitals",
-                    valueText = hrVal?.toString() ?: "—",
-                    subText = if (hrVal != null) "bpm" else "tap HR",
-                    progress = vitalsPct / 100f,
+                    label = "Readiness",
+                    valueText = recovery.readinessScore?.let { "$it%" } ?: "—",
+                    subText = recovery.rhrBpm?.let { "RHR $it" } ?: "tap HR",
+                    progress = (recovery.readinessScore ?: 0) / 100f,
                     accent = c.accentVitals
                 )
                 CircularGauge(
-                    label = "Activity",
-                    valueText = "${stepPct.roundToInt()}%",
+                    label = "Strain",
+                    valueText = "${recovery.strainScore}%",
                     subText = if (live.steps >= 1000) String.format("%.1fk", live.steps / 1000f) else "${live.steps}",
-                    progress = stepPct / 100f,
+                    progress = recovery.strainScore / 100f,
                     accent = c.accentActivity
                 )
             }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DriverChip(rhrDeltaText, Modifier.weight(1f))
+                DriverChip(recovery.deepSleepPct?.let { "Deep $it%" } ?: "Deep —", Modifier.weight(0.7f))
+                DriverChip(recovery.spo2Pct?.let { "SpO₂ $it%" } ?: "SpO₂ —", Modifier.weight(0.7f))
+            }
         }
+    }
+}
+
+@Composable
+private fun DriverChip(text: String, modifier: Modifier = Modifier) {
+    val c = LocalBanditColors.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.bgCanvas)
+            .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontFamily = GeistMono,
+            fontSize = 10.sp,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -601,6 +687,7 @@ private fun CircularGauge(
 private fun HealthConnectQuickCard(
     hcGranted: Boolean,
     isSyncing: Boolean,
+    isEstimatingBp: Boolean,
     lastSyncTime: String,
     activeMetricsCount: Int,
     onSyncNow: () -> Unit
@@ -667,12 +754,258 @@ private fun HealthConnectQuickCard(
     }
 }
 
+
+@Composable
+private fun SportSessionCard(
+    live: RingLiveData,
+    settings: BanditSettings,
+    isSyncing: Boolean,
+    onStartWorkout: (SportOption) -> Unit,
+    onFinishWorkout: () -> Unit,
+    onEstimateBp: () -> Unit,
+    onCancelWorkout: () -> Unit,
+    onLogPastWorkout: (SportOption, Int, Int) -> Unit,
+    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
+) {
+    val c = LocalBanditColors.current
+    var selectedSport by remember { mutableStateOf(SportOption.FUTSAL) }
+    var logPastMode by remember { mutableStateOf(false) }
+    var startAgoMin by remember { mutableStateOf(60) }
+    var durationMin by remember { mutableStateOf(60) }
+    val activeSportName = settings.activeWorkoutSport
+    val isActive = activeSportName != null
+
+    BevelCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = if (isActive) "Active Session · ${runCatching { SportOption.valueOf(activeSportName!!) }.getOrDefault(SportOption.FUTSAL).label}" else "Sport / Workout",
+                        fontFamily = GeistSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = if (isActive) {
+                            val mins = ((Instant.now().epochSecond - settings.activeWorkoutStartEpoch).coerceAtLeast(0) / 60)
+                            val dSteps = (live.steps - settings.activeWorkoutStartSteps).coerceAtLeast(0)
+                            val dDist = (live.distanceMeters - settings.activeWorkoutStartDist).coerceAtLeast(0)
+                            val distStr = if (settings.metricUnits) String.format("%.2f km", dDist / 1000f) else String.format("%.2f mi", (dDist / 1000f) * 0.621371f)
+                            "${mins}m elapsed · +$dSteps steps · $distStr"
+                        } else {
+                            "Phone-free · tracks ring step & distance delta"
+                        },
+                        fontFamily = GeistSans,
+                        fontSize = 12.sp,
+                        color = if (isActive) c.accentActivity else c.textSecondary
+                    )
+                }
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(c.accentActivity.copy(alpha = 0.18f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text("REC", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = c.accentActivity)
+                    }
+                }
+            }
+
+            if (!isActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SportOption.entries.take(3).forEach { opt ->
+                        val active = selectedSport == opt
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) c.bgPill else c.bgCanvas)
+                                .border(1.dp, if (active) c.borderBevelTop else c.borderSubtle, RoundedCornerShape(12.dp))
+                                .clickable { selectedSport = opt }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(opt.label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = if (active) c.textPrimary else c.textSecondary)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SportOption.entries.drop(3).forEach { opt ->
+                        val active = selectedSport == opt
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) c.bgPill else c.bgCanvas)
+                                .border(1.dp, if (active) c.borderBevelTop else c.borderSubtle, RoundedCornerShape(12.dp))
+                                .clickable { selectedSport = opt }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(opt.label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = if (active) c.textPrimary else c.textSecondary)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.bgPill)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(false to "Start Now", true to "Log Past (4h)").forEach { (isPast, label) ->
+                        val active = logPastMode == isPast
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) c.bgCard else Color.Transparent)
+                                .clickable { logPastMode = isPast }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                        }
+                    }
+                }
+
+                if (!logPastMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.textPrimary)
+                            .clickable { onStartWorkout(selectedSport) }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Start ${selectedSport.label} Session", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.bgCanvas)
+                    }
+                } else {
+                    val (estSteps, estDist, _) = previewPastWindow(startAgoMin, durationMin)
+                    val estDistStr = if (settings.metricUnits) String.format("%.2f km", estDist / 1000f) else String.format("%.2f mi", (estDist / 1000f) * 0.621371f)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Started ago", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(30 to "30m", 60 to "1h", 120 to "2h", 180 to "3h", 240 to "4h").forEach { (mins, lbl) ->
+                                val active = startAgoMin == mins
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) c.bgPill else c.bgCanvas)
+                                        .border(1.dp, if (active) c.borderBevelTop else c.borderSubtle, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            startAgoMin = mins
+                                            if (durationMin > mins) durationMin = mins
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, fontFamily = GeistMono, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                                }
+                            }
+                        }
+                        Text("Duration", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(30 to "30m", 45 to "45m", 60 to "1h", 90 to "1.5h").forEach { (mins, lbl) ->
+                                val active = durationMin == mins
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) c.bgPill else c.bgCanvas)
+                                        .border(1.dp, if (active) c.borderBevelTop else c.borderSubtle, RoundedCornerShape(10.dp))
+                                        .clickable { durationMin = mins.coerceAtMost(startAgoMin) }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, fontFamily = GeistMono, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Buffered delta: +$estSteps steps · $estDistStr",
+                            fontFamily = GeistMono,
+                            fontSize = 11.sp,
+                            color = c.accentVitals
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.textPrimary)
+                                .clickable(enabled = !isSyncing) { onLogPastWorkout(selectedSport, startAgoMin, durationMin) }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isSyncing) "Syncing…" else "Log Past ${selectedSport.label} to Fit",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = c.bgCanvas
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.accentVitals)
+                            .clickable(enabled = !isSyncing, onClick = onFinishWorkout)
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isSyncing) "Syncing…" else "Finish & Sync to Fit",
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = Color(0xFF06281E)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.bgPill)
+                            .clickable(onClick = onCancelWorkout)
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Discard", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HealthMonitorGrid(
     live: RingLiveData,
+    settings: BanditSettings,
+    isEstimatingBp: Boolean,
     metricUnits: Boolean,
     onMeasureHr: () -> Unit,
-    onMeasureSpo2: () -> Unit
+    onMeasureSpo2: () -> Unit,
+    onEstimateBp: () -> Unit
 ) {
     val c = LocalBanditColors.current
     val deepMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
@@ -691,7 +1024,7 @@ private fun HealthMonitorGrid(
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("HEALTH MONITOR", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = c.textSecondary)
+            Text("Health Monitor", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
             Text("JRing 0x56ff", fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
         }
 
@@ -826,6 +1159,202 @@ private fun HealthMonitorGrid(
                 }
             }
         }
+
+        // In-App-Only Rough Estimated Blood Pressure Card (explicitly NOT synced to Google Fit)
+        BevelCard(contentPadding = PaddingValues(15.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Est. Blood Pressure", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.bgPill)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("In-App", fontFamily = GeistMono, fontSize = 9.sp, color = c.textSecondary)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    val bpText = if (settings.lastBpSystolic != null && settings.lastBpDiastolic != null) {
+                        "${settings.lastBpSystolic}/${settings.lastBpDiastolic} mmHg"
+                    } else {
+                        "— / — mmHg"
+                    }
+                    Text(bpText, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = c.textPrimary)
+                    Text(
+                        text = buildString {
+                            append("Rough estimate only · Not synced to Google Fit")
+                            if (settings.lastBpTimeLabel != null) append(" · ${settings.lastBpTimeLabel}")
+                        },
+                        fontFamily = GeistSans,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        color = c.textTertiary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isEstimatingBp, onClick = onEstimateBp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = if (isEstimatingBp) "Reading…" else "Estimate",
+                        fontFamily = GeistSans,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        color = c.textPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+private enum class TrendMetric(val label: String) {
+    READINESS("Readiness"),
+    SLEEP("Sleep"),
+    RHR("RHR"),
+    STEPS("Steps")
+}
+
+@Composable
+private fun SevenDayTrendsCard(
+    trends: List<DailyTrendPoint>,
+    live: RingLiveData,
+    recovery: RecoveryBreakdown
+) {
+    val c = LocalBanditColors.current
+    var selected by remember { mutableStateOf(TrendMetric.READINESS) }
+
+    // Ensure today appears immediately even before the second day accumulates
+    val todayIso = remember { LocalDate.now().toString() }
+    val displayPoints = remember(trends, live.steps, live.sleepBlocks.size, recovery.readinessScore, recovery.rhrBpm) {
+        val map = trends.associateBy { it.dateIso }.toMutableMap()
+        val prevToday = map[todayIso]
+        map[todayIso] = DailyTrendPoint(
+            dateIso = todayIso,
+            sleepMinutes = maxOf(live.sleepBlocks.size * 15, prevToday?.sleepMinutes ?: 0),
+            readinessScore = recovery.readinessScore ?: (prevToday?.readinessScore ?: 0),
+            rhrBpm = recovery.rhrBpm ?: (prevToday?.rhrBpm ?: 0),
+            strainScore = maxOf(recovery.strainScore, prevToday?.strainScore ?: 0),
+            steps = maxOf(live.steps, prevToday?.steps ?: 0)
+        )
+        map.values.sortedBy { it.dateIso }.takeLast(7)
+    }
+
+    val accent = when (selected) {
+        TrendMetric.READINESS -> c.accentVitals
+        TrendMetric.SLEEP -> c.accentSleep
+        TrendMetric.RHR -> c.accentGoogle
+        TrendMetric.STEPS -> c.accentActivity
+    }
+
+    val rawValues = displayPoints.map { pt ->
+        when (selected) {
+            TrendMetric.READINESS -> pt.readinessScore.toFloat()
+            TrendMetric.SLEEP -> (pt.sleepMinutes / 60f)
+            TrendMetric.RHR -> pt.rhrBpm.toFloat()
+            TrendMetric.STEPS -> pt.steps.toFloat()
+        }
+    }
+    val maxVal = (rawValues.maxOrNull() ?: 1f).coerceAtLeast(1f)
+    val avgNonZero = rawValues.filter { it > 0f }.let { if (it.isNotEmpty()) it.average() else null }
+    val avgLabel = when (selected) {
+        TrendMetric.READINESS -> avgNonZero?.let { "${it.roundToInt()}% avg" } ?: "Collecting"
+        TrendMetric.SLEEP -> avgNonZero?.let { String.format("%.1fh avg", it) } ?: "Collecting"
+        TrendMetric.RHR -> avgNonZero?.let { "${it.roundToInt()} bpm avg" } ?: "Collecting"
+        TrendMetric.STEPS -> avgNonZero?.let { "${String.format("%,d", it.roundToInt())} avg" } ?: "Collecting"
+    }
+
+    BevelCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Trends", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
+                Text(avgLabel, fontFamily = GeistMono, fontSize = 11.sp, color = accent)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.bgPill)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TrendMetric.entries.forEach { m ->
+                    val active = selected == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (active) c.bgCard else Color.Transparent)
+                            .clickable { selected = m }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(m.label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                    }
+                }
+            }
+
+            // Minimal Bevel Bar Chart
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(86.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                val padCount = (7 - displayPoints.size).coerceAtLeast(0)
+                repeat(padCount) {
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.65f)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.bgPill.copy(alpha = 0.45f))
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("·", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                    }
+                }
+                displayPoints.forEachIndexed { idx, pt ->
+                    val v = rawValues[idx]
+                    val frac = if (v > 0f) (v / maxVal).coerceIn(0.14f, 1f) else 0.08f
+                    val dayTag = pt.dateIso.takeLast(2)
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.65f)
+                                .height((62f * frac).dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (v > 0f) accent else c.bgPill)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(dayTag, fontFamily = GeistMono, fontSize = 10.sp, color = if (pt.dateIso == todayIso) c.textPrimary else c.textTertiary)
+                    }
+                }
+            }
+
+            if (displayPoints.size < 7) {
+                Text(
+                    text = "Day ${displayPoints.size} of 7 recorded · bars fill automatically as you sync",
+                    fontFamily = GeistSans,
+                    fontSize = 11.sp,
+                    color = c.textTertiary
+                )
+            }
+        }
     }
 }
 
@@ -874,6 +1403,7 @@ private fun GoogleSyncScreen(
     hcAvailable: Boolean,
     hcGranted: Boolean,
     isSyncing: Boolean,
+    isEstimatingBp: Boolean,
     lastSyncTime: String,
     syncHistory: List<SyncLogItem>,
     live: RingLiveData,
@@ -881,6 +1411,7 @@ private fun GoogleSyncScreen(
     onSyncNow: () -> Unit,
     onCadenceChange: (String) -> Unit,
     onToggleMetric: (String, Boolean) -> Unit,
+    onOpenGoogleFit: () -> Unit,
     onExportJson: () -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -1009,11 +1540,21 @@ private fun GoogleSyncScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.bgPill)
-                                .clickable(onClick = onExportJson)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .clickable(onClick = onOpenGoogleFit)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("Export JSON", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                            Text("Open Fit", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.bgPill)
+                                .clickable(onClick = onExportJson)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("JSON", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
                         }
                     }
                 }
@@ -1022,7 +1563,7 @@ private fun GoogleSyncScreen(
             if (syncHistory.isNotEmpty()) {
                 BevelCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("RECENT SYNC LOG", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = c.textSecondary)
+                        Text("Recent Syncs", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                         syncHistory.forEachIndexed { idx, item ->
                             if (idx > 0) HorizontalDivider(color = c.borderSubtle)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1050,11 +1591,13 @@ private fun GoogleSyncScreen(
         BevelCard {
             Column {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("METRICS SYNCED", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = c.textSecondary)
+                    Text("Metrics", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                     Text("Write-only", fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
                 }
                 Spacer(Modifier.height(8.dp))
                 ToggleRow("Heart Rate", live.heartRateBpm?.let { "$it bpm ready" } ?: "Periodic & live BPM", settings.syncHeartRate) { onToggleMetric("hr", it) }
+                HorizontalDivider(color = c.borderSubtle)
+                ToggleRow("Resting Heart Rate", live.restingHeartRateBpm?.let { "$it bpm baseline" } ?: "Auto-derived from quiet HR", settings.syncRestingHeartRate) { onToggleMetric("rhr", it) }
                 HorizontalDivider(color = c.borderSubtle)
                 ToggleRow("Blood Oxygen (SpO₂)", live.spo2Percent?.let { "$it% ready" } ?: "On-demand readings", settings.syncSpo2) { onToggleMetric("spo2", it) }
                 HorizontalDivider(color = c.borderSubtle)
@@ -1104,13 +1647,14 @@ private fun RingSettingsScreen(
     val clipboard = LocalClipboardManager.current
     var showAllBle by remember { mutableStateOf(false) }
     var showPackets by remember { mutableStateOf(false) }
-    val intervals = listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m")
+    val intervals = listOf(0 to "Off", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "60m")
 
     val baseDays = when (settings.autoHrIntervalMinutes) {
         0 -> 11f
         60 -> 7f
         30 -> 5.5f
-        else -> 4f
+        15 -> 4f
+        else -> 3.2f
     }
     val estDays = ((live.batteryPercent ?: 100) / 100f * baseDays).coerceAtLeast(1f)
 
@@ -1183,6 +1727,79 @@ private fun RingSettingsScreen(
                         }
                     }
 
+                    // Live RSSI Proximity Radar (visible while Find My Ring is active)
+                    if (live.findingRing) {
+                        val rssi = live.rssiDbm
+                        val proximityPct = if (rssi != null) ((rssi + 95f) / 55f).coerceIn(0.06f, 1f) else 0.15f
+                        val proximityLabel = when {
+                            rssi == null -> "Searching signal…"
+                            rssi >= -55 -> "Right Here"
+                            rssi >= -68 -> "Very Close"
+                            rssi >= -80 -> "Nearby"
+                            else -> "Far Away"
+                        }
+                        val barColor = when {
+                            rssi == null -> c.textSecondary
+                            rssi >= -68 -> c.accentVitals
+                            rssi >= -80 -> c.accentActivity
+                            else -> c.accentSleep
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(c.bgCanvas)
+                                .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = proximityLabel,
+                                    fontFamily = GeistSans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = barColor
+                                )
+                                Text(
+                                    text = rssi?.let { "$it dBm" } ?: "— dBm",
+                                    fontFamily = GeistMono,
+                                    fontSize = 12.sp,
+                                    color = c.textPrimary
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(CircleShape)
+                                    .background(c.bgPill)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(proximityPct)
+                                        .height(8.dp)
+                                        .clip(CircleShape)
+                                        .background(barColor)
+                                )
+                            }
+                            Text(
+                                text = if (live.connectionState == ConnectionState.CONNECTED) {
+                                    "Continuous green LED blink active · Tap Stop when found"
+                                } else {
+                                    "Auto-scanning for your ring to reconnect and blink LED…"
+                                },
+                                fontFamily = GeistSans,
+                                fontSize = 11.sp,
+                                color = c.textSecondary
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (live.connectionState == ConnectionState.CONNECTED) {
                             Box(
@@ -1195,7 +1812,7 @@ private fun RingSettingsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (live.findingRing) "Blinking LED…" else "Find My Ring",
+                                    text = if (live.findingRing) "Stop Finding" else "Find My Ring",
                                     fontFamily = GeistSans,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
@@ -1241,6 +1858,27 @@ private fun RingSettingsScreen(
                                     )
                                 }
                             }
+                            if (settings.savedRingAddress != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (live.findingRing) c.accentVitals else c.bgPill)
+                                        .clickable {
+                                            if (!hasBlePermissions) onRequestBlePermissions() else onFindRing()
+                                        }
+                                        .padding(vertical = 11.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (live.findingRing) "Stop Finding" else "Find My Ring",
+                                        fontFamily = GeistSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = if (live.findingRing) c.bgCanvas else c.textPrimary
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1265,7 +1903,7 @@ private fun RingSettingsScreen(
                 BevelCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("NEARBY BLE DEVICES", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = c.textSecondary)
+                            Text("Nearby Devices", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                             Text(
                                 text = if (showAllBle) "Filter JRing" else "Show all (${scanned.size})",
                                 fontFamily = GeistMono,
@@ -1354,7 +1992,7 @@ private fun RingSettingsScreen(
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BevelCard {
                 Column {
-                    Text("RING PREFERENCES", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = c.textSecondary)
+                    Text("Preferences", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                     Spacer(Modifier.height(6.dp))
                     ToggleRow("Wave-to-Shutter Gesture", "Shake hand to trigger camera (0x07)", settings.selfieGesture, onSelfieChange)
                     HorizontalDivider(color = c.borderSubtle)

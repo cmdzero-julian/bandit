@@ -5,7 +5,9 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
@@ -26,6 +28,7 @@ import java.time.temporal.ChronoUnit
 
 data class HealthSyncOptions(
     val syncHeartRate: Boolean = true,
+    val syncRestingHeartRate: Boolean = true,
     val syncSpo2: Boolean = true,
     val syncSleep: Boolean = true,
     val syncSteps: Boolean = true,
@@ -42,11 +45,13 @@ class HealthConnectManager(private val context: Context) {
 
     val requiredPermissions: Set<String> = setOf(
         HealthPermission.getWritePermission(HeartRateRecord::class),
+        HealthPermission.getWritePermission(RestingHeartRateRecord::class),
         HealthPermission.getWritePermission(OxygenSaturationRecord::class),
         HealthPermission.getWritePermission(SleepSessionRecord::class),
         HealthPermission.getWritePermission(StepsRecord::class),
         HealthPermission.getWritePermission(DistanceRecord::class),
-        HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class)
+        HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(ExerciseSessionRecord::class)
     )
 
     fun isAvailable(): Boolean {
@@ -98,6 +103,23 @@ class HealthConnectManager(private val context: Context) {
                 )
             )
             parts += "HR (${data.heartRateBpm} bpm)"
+        }
+
+        val rhr = data.restingHeartRateBpm
+        if (options.syncRestingHeartRate &&
+            rhr != null &&
+            granted.contains(HealthPermission.getWritePermission(RestingHeartRateRecord::class))
+        ) {
+            records += RestingHeartRateRecord(
+                time = now,
+                zoneOffset = offset,
+                beatsPerMinute = rhr.toLong(),
+                metadata = Metadata(
+                    device = Device(type = Device.TYPE_RING),
+                    clientRecordId = "bandit-rhr-$today"
+                )
+            )
+            parts += "Resting HR ($rhr bpm)"
         }
 
         if (options.syncSpo2 &&
@@ -162,10 +184,10 @@ class HealthConnectManager(private val context: Context) {
             data.sleepBlocks.isNotEmpty() &&
             granted.contains(HealthPermission.getWritePermission(SleepSessionRecord::class))
         ) {
-            val sleepRecord = buildSleepSession(data.sleepBlocks, zone)
-            if (sleepRecord != null) {
-                records += sleepRecord
-                parts += "Sleep (${data.sleepBlocks.size * 15}m)"
+            val sleepRecords = buildSleepSessions(data.sleepBlocks, zone)
+            if (sleepRecords.isNotEmpty()) {
+                records += sleepRecords
+                parts += "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
             }
         }
 
@@ -185,54 +207,153 @@ class HealthConnectManager(private val context: Context) {
         }
     }
 
-    private fun buildSleepSession(
+
+    suspend fun writeWorkoutSession(
+        sportTitle: String,
+        exerciseType: Int,
+        startTime: Instant,
+        endTime: Instant,
+        deltaSteps: Int,
+        deltaDistanceMeters: Int,
+        deltaCalories: Int,
+        hrSamples: List<Pair<Instant, Int>>
+    ): HealthSyncResult {
+        val client = clientOrNull()
+            ?: return HealthSyncResult(false, 0, "Health Connect not available")
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+        if (!granted.contains(HealthPermission.getWritePermission(ExerciseSessionRecord::class))) {
+            return HealthSyncResult(false, 0, "Grant Exercise permission in Google Sync first")
+        }
+
+        val zone = ZoneId.systemDefault()
+        val startOffset = zone.rules.getOffset(startTime)
+        val endOffset = zone.rules.getOffset(endTime)
+        val safeEnd = if (endTime.isAfter(startTime.plusSeconds(5))) endTime else startTime.plusSeconds(10)
+        val sessionId = "bandit-workout-${startTime.epochSecond}"
+
+        val records = mutableListOf<Record>(
+            ExerciseSessionRecord(
+                startTime = startTime,
+                startZoneOffset = startOffset,
+                endTime = safeEnd,
+                endZoneOffset = endOffset,
+                exerciseType = exerciseType,
+                title = "$sportTitle (Bandit)",
+                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = sessionId)
+            )
+        )
+
+        if (deltaDistanceMeters > 0 && granted.contains(HealthPermission.getWritePermission(DistanceRecord::class))) {
+            records += DistanceRecord(
+                startTime = startTime,
+                startZoneOffset = startOffset,
+                endTime = safeEnd,
+                endZoneOffset = endOffset,
+                distance = Length.meters(deltaDistanceMeters.toDouble()),
+                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-dist")
+            )
+        }
+
+        if (deltaCalories > 0 && granted.contains(HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class))) {
+            records += ActiveCaloriesBurnedRecord(
+                startTime = startTime,
+                startZoneOffset = startOffset,
+                endTime = safeEnd,
+                endZoneOffset = endOffset,
+                energy = Energy.kilocalories(deltaCalories.toDouble()),
+                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-kcal")
+            )
+        }
+
+        if (hrSamples.isNotEmpty() && granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))) {
+            records += HeartRateRecord(
+                startTime = startTime,
+                startZoneOffset = startOffset,
+                endTime = safeEnd,
+                endZoneOffset = endOffset,
+                samples = hrSamples.map { (t, bpm) -> HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong()) },
+                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-hr")
+            )
+        }
+
+        return runCatching {
+            client.insertRecords(records)
+            val distKm = String.format("%.2f km", deltaDistanceMeters / 1000f)
+            HealthSyncResult(
+                success = true,
+                recordsWritten = records.size,
+                summary = "$sportTitle · $deltaSteps steps · $distKm"
+            )
+        }.getOrElse { err ->
+            HealthSyncResult(false, 0, err.message ?: "Workout sync failed")
+        }
+    }
+
+    private fun buildSleepSessions(
         blocks: List<DecodedPacket.SleepBlock>,
         zone: ZoneId
-    ): SleepSessionRecord? {
+    ): List<SleepSessionRecord> {
         val sorted = blocks.sortedBy { it.ringEpochSec }
-        if (sorted.isEmpty()) return null
+        if (sorted.isEmpty()) return emptyList()
 
-        val stages = mutableListOf<SleepSessionRecord.Stage>()
+        // Split into separate nights whenever there is a gap > 2 hours between consecutive 15-min blocks
+        val groups = mutableListOf<MutableList<DecodedPacket.SleepBlock>>()
         for (block in sorted) {
-            val blockStart = JRingProtocol.ringLocalEpochToInstant(block.ringEpochSec, zone)
-            var idx = 0
-            while (idx < block.samples.size) {
-                val sampleType = block.samples[idx]
-                var endIdx = idx + 1
-                while (endIdx < block.samples.size && block.samples[endIdx] == sampleType) {
-                    endIdx++
-                }
-                val stageStart = blockStart.plusSeconds(idx * 60L)
-                val stageEnd = blockStart.plusSeconds(endIdx * 60L)
-                val hcStage = when (sampleType) {
-                    SleepStageSample.DEEP -> SleepSessionRecord.STAGE_TYPE_DEEP
-                    SleepStageSample.LIGHT -> SleepSessionRecord.STAGE_TYPE_LIGHT
-                    SleepStageSample.AWAKE -> SleepSessionRecord.STAGE_TYPE_AWAKE
-                }
-                stages += SleepSessionRecord.Stage(
-                    startTime = stageStart,
-                    endTime = stageEnd,
-                    stage = hcStage
-                )
-                idx = endIdx
+            val prev = groups.lastOrNull()?.lastOrNull()
+            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 7200L) {
+                groups += mutableListOf(block)
+            } else {
+                groups.last() += block
             }
         }
-        if (stages.isEmpty()) return null
 
-        val sessionStart = stages.first().startTime
-        val sessionEnd = stages.last().endTime
-        val startOffset = zone.rules.getOffset(sessionStart)
-        val endOffset = zone.rules.getOffset(sessionEnd)
-        val sessionDay = sessionEnd.atZone(zone).toLocalDate()
+        return groups.mapNotNull { nightBlocks ->
+            val stages = mutableListOf<SleepSessionRecord.Stage>()
+            for (block in nightBlocks) {
+                val blockStart = JRingProtocol.ringLocalEpochToInstant(block.ringEpochSec, zone)
+                var idx = 0
+                while (idx < block.samples.size) {
+                    val sampleType = block.samples[idx]
+                    var endIdx = idx + 1
+                    while (endIdx < block.samples.size && block.samples[endIdx] == sampleType) {
+                        endIdx++
+                    }
+                    val stageStart = blockStart.plusSeconds(idx * 60L)
+                    val stageEnd = blockStart.plusSeconds(endIdx * 60L)
+                    val hcStage = when (sampleType) {
+                        SleepStageSample.DEEP -> SleepSessionRecord.STAGE_TYPE_DEEP
+                        SleepStageSample.LIGHT -> SleepSessionRecord.STAGE_TYPE_LIGHT
+                        SleepStageSample.AWAKE -> SleepSessionRecord.STAGE_TYPE_AWAKE
+                    }
+                    stages += SleepSessionRecord.Stage(
+                        startTime = stageStart,
+                        endTime = stageEnd,
+                        stage = hcStage
+                    )
+                    idx = endIdx
+                }
+            }
+            if (stages.isEmpty()) return@mapNotNull null
 
-        return SleepSessionRecord(
-            startTime = sessionStart,
-            startZoneOffset = startOffset,
-            endTime = sessionEnd,
-            endZoneOffset = endOffset,
-            title = "Anko Ring Sleep",
-            stages = stages,
-            metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-sleep-$sessionDay")
-        )
+            val sessionStart = stages.first().startTime
+            val sessionEnd = stages.last().endTime
+            val startOffset = zone.rules.getOffset(sessionStart)
+            val endOffset = zone.rules.getOffset(sessionEnd)
+            val sessionDay = sessionEnd.atZone(zone).toLocalDate()
+
+            SleepSessionRecord(
+                startTime = sessionStart,
+                startZoneOffset = startOffset,
+                endTime = sessionEnd,
+                endZoneOffset = endOffset,
+                title = "Anko Ring Sleep",
+                stages = stages,
+                metadata = Metadata(
+                    device = Device(type = Device.TYPE_RING),
+                    clientRecordId = "bandit-sleep-$sessionDay-${sessionStart.epochSecond}"
+                )
+            )
+        }
     }
 }

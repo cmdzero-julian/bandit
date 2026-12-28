@@ -50,43 +50,45 @@ data class BanditColors(
     val isDark: Boolean
 )
 
+// Clean Apple Health / iOS OLED Dark palette
 val DarkBanditColors = BanditColors(
-    bgCanvas = Color(0xFF0E1014),
-    bgCard = Color(0xFF15181F),
-    bgPill = Color(0xFF20242E),
-    borderSubtle = Color(0x14FFFFFF),
-    borderBevelTop = Color(0x22FFFFFF),
-    textPrimary = Color(0xFFF4F5F7),
-    textSecondary = Color(0xFF8C93A1),
-    textTertiary = Color(0xFF5C6370),
-    accentSleep = Color(0xFF818CF8),
-    accentVitals = Color(0xFF34D399),
-    accentActivity = Color(0xFFFB923C),
-    accentGoogle = Color(0xFF60A5FA),
+    bgCanvas = Color(0xFF000000),
+    bgCard = Color(0xFF1C1C1E),
+    bgPill = Color(0xFF2C2C2E),
+    borderSubtle = Color(0x1FFFFFFF),
+    borderBevelTop = Color(0x1FFFFFFF),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFF8E8E93),
+    textTertiary = Color(0xFF636366),
+    accentSleep = Color(0xFF5E5CE6),
+    accentVitals = Color(0xFF30D158),
+    accentActivity = Color(0xFFFF9F0A),
+    accentGoogle = Color(0xFF0A84FF),
     isDark = true
 )
 
+// Clean Apple Health / iOS Light grouped palette
 val LightBanditColors = BanditColors(
-    bgCanvas = Color(0xFFF5F6F8),
+    bgCanvas = Color(0xFFF2F2F7),
     bgCard = Color(0xFFFFFFFF),
-    bgPill = Color(0xFFEEF0F4),
-    borderSubtle = Color(0x120F172A),
-    borderBevelTop = Color(0xFFFFFFFF),
-    textPrimary = Color(0xFF0F1218),
-    textSecondary = Color(0xFF5E6675),
-    textTertiary = Color(0xFF8E96A4),
-    accentSleep = Color(0xFF6366F1),
-    accentVitals = Color(0xFF10B981),
-    accentActivity = Color(0xFFF97316),
-    accentGoogle = Color(0xFF2563EB),
+    bgPill = Color(0xFFE9E9EE),
+    borderSubtle = Color(0x14000000),
+    borderBevelTop = Color(0x14000000),
+    textPrimary = Color(0xFF000000),
+    textSecondary = Color(0xFF6C6C70),
+    textTertiary = Color(0xFF8E8E93),
+    accentSleep = Color(0xFF5856D6),
+    accentVitals = Color(0xFF28A745),
+    accentActivity = Color(0xFFFF9500),
+    accentGoogle = Color(0xFF007AFF),
     isDark = false
 )
 
 val LocalBanditColors = staticCompositionLocalOf { DarkBanditColors }
 
 private val BanditTypography = Typography(
-    headlineSmall = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, letterSpacing = (-0.6).sp),
-    titleMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, letterSpacing = (-0.2).sp),
+    headlineSmall = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Bold, fontSize = 26.sp, letterSpacing = (-0.7).sp),
+    titleMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, letterSpacing = (-0.25).sp),
     bodyMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Normal, fontSize = 13.sp),
     labelMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp),
     labelSmall = TextStyle(fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp)

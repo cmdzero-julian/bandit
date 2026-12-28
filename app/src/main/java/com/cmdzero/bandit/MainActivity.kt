@@ -10,7 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,7 +28,9 @@ class MainActivity : ComponentActivity() {
     private var hasBlePermissions by mutableStateOf(false)
 
     private val requiredBlePermissions: Array<String>
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.POST_NOTIFICATIONS)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -56,7 +61,20 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsState()
-            BanditTheme(darkTheme = settings.darkMode) {
+            val themeOverride by viewModel.themeModeOverride.collectAsState()
+            val themeMode = themeOverride ?: settings.themeMode
+            val systemDark = isSystemInDarkTheme()
+            val useDark = when (themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !useDark
+                controller.isAppearanceLightNavigationBars = !useDark
+            }
+            BanditTheme(darkTheme = useDark) {
                 BanditApp(
                     viewModel = viewModel,
                     hasBlePermissions = hasBlePermissions,
@@ -65,6 +83,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestHealthPermissions = {
                         healthPermissionLauncher.launch(viewModel.healthConnect.requiredPermissions)
+                    },
+                    onOpenGoogleFit = {
+                        val fitIntent = packageManager.getLaunchIntentForPackage("com.google.android.apps.fitness")
+                        if (fitIntent != null) {
+                            startActivity(fitIntent)
+                        } else {
+                            viewModel.showToast("Google Fit app not installed")
+                        }
                     },
                     onShareJson = { json ->
                         val intent = Intent(Intent.ACTION_SEND).apply {
