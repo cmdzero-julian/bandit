@@ -50,12 +50,12 @@ data class BanditColors(
     val isDark: Boolean
 )
 
-// Clean Apple Health / iOS OLED Dark palette
+// Clean borderless matte dark palette (tonal card lift)
 val DarkBanditColors = BanditColors(
-    bgCanvas = Color(0xFF000000),
-    bgCard = Color(0xFF1C1C1E),
-    bgPill = Color(0xFF2C2C2E),
-    borderSubtle = Color(0x1FFFFFFF),
+    bgCanvas = Color(0xFF131316),
+    bgCard = Color(0xFF1F2024),
+    bgPill = Color(0xFF2B2C31),
+    borderSubtle = Color(0x14FFFFFF),
     borderBevelTop = Color(0x1FFFFFFF),
     textPrimary = Color(0xFFFFFFFF),
     textSecondary = Color(0xFF8E8E93),

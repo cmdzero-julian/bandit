@@ -23,7 +23,6 @@ class BanditSyncWorker(
         val prefs = BanditPreferences(applicationContext)
         val settings = prefs.settingsFlow.first()
         val address = settings.savedRingAddress ?: return Result.success()
-        if (settings.syncCadence == "Manual") return Result.success()
 
         val hc = HealthConnectManager(applicationContext)
         if (!hc.isAvailable()) return Result.success()
@@ -72,7 +71,8 @@ class BanditSyncWorker(
                         syncSpo2 = settings.syncSpo2,
                         syncSleep = settings.syncSleep,
                         syncSteps = settings.syncSteps,
-                        syncCalories = settings.syncCalories
+                        syncCalories = settings.syncCalories,
+                        hrIntervalMinutes = 10
                     )
                 )
             }
@@ -87,17 +87,9 @@ class BanditSyncWorker(
     companion object {
         private const val WORK_NAME = "bandit_periodic_google_sync"
 
-        fun schedule(context: Context, cadence: String) {
+        fun schedule(context: Context, @Suppress("UNUSED_PARAMETER") cadence: String = "30m") {
             val wm = WorkManager.getInstance(context)
-            val minutes = when (cadence) {
-                "15m" -> 15L
-                "30m" -> 30L
-                "1h" -> 60L
-                else -> {
-                    wm.cancelUniqueWork(WORK_NAME)
-                    return
-                }
-            }
+            val minutes = 30L // Background sync every 30m; ring records HR every 10m
             val request = PeriodicWorkRequestBuilder<BanditSyncWorker>(minutes, TimeUnit.MINUTES)
                 .build()
             wm.enqueueUniquePeriodicWork(

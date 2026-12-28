@@ -32,7 +32,8 @@ data class HealthSyncOptions(
     val syncSpo2: Boolean = true,
     val syncSleep: Boolean = true,
     val syncSteps: Boolean = true,
-    val syncCalories: Boolean = false
+    val syncCalories: Boolean = false,
+    val hrIntervalMinutes: Int = 10
 )
 
 data class HealthSyncResult(
@@ -88,21 +89,56 @@ class HealthConnectManager(private val context: Context) {
         val parts = mutableListOf<String>()
 
         if (options.syncHeartRate &&
-            data.heartRateBpm != null &&
+            (data.storedHrHistory.isNotEmpty() || data.heartRateBpm != null) &&
             granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))
         ) {
-            val sampleTime = now.minusSeconds(5)
-            records += HeartRateRecord(
-                startTime = sampleTime,
-                startZoneOffset = offset,
-                endTime = now,
-                endZoneOffset = offset,
-                samples = listOf(HeartRateRecord.Sample(time = sampleTime, beatsPerMinute = data.heartRateBpm.toLong())),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), 
-                    clientRecordId = "bandit-hr-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
+            val stepSec = options.hrIntervalMinutes.coerceAtLeast(10) * 60L
+            val hist = data.storedHrHistory.filter { it in 35..220 }.takeLast(48)
+            val hrSamples = mutableListOf<HeartRateRecord.Sample>()
+            if (hist.isNotEmpty()) {
+                val baseEnd = now.minusSeconds(5)
+                val earliestAllowed = now.minus(24, ChronoUnit.HOURS)
+                hist.forEachIndexed { idx, bpm ->
+                    val stepsBack = (hist.size - 1 - idx).toLong()
+                    val t = baseEnd.minusSeconds(stepsBack * stepSec)
+                    if (!t.isBefore(earliestAllowed)) {
+                        hrSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
+                    }
+                }
+            }
+            val latestLive = data.heartRateBpm
+            if (latestLive != null && latestLive in 35..220) {
+                val lastSample = hrSamples.lastOrNull()
+                if (lastSample == null || lastSample.beatsPerMinute != latestLive.toLong() ||
+                    lastSample.time.isBefore(now.minusSeconds(60))
+                ) {
+                    hrSamples += HeartRateRecord.Sample(time = now.minusSeconds(5), beatsPerMinute = latestLive.toLong())
+                }
+            }
+            if (hrSamples.isNotEmpty()) {
+                val firstTime = hrSamples.first().time
+                val lastTime = hrSamples.last().time
+                val recordEnd = if (now.isAfter(lastTime)) now else lastTime.plusSeconds(1)
+                val recId = if (hrSamples.size > 1) {
+                    "bandit-hr-batch-$today-${firstTime.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
+                } else {
+                    "bandit-hr-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
+                }
+                records += HeartRateRecord(
+                    startTime = firstTime,
+                    startZoneOffset = offset,
+                    endTime = recordEnd,
+                    endZoneOffset = offset,
+                    samples = hrSamples,
+                    metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = recId)
                 )
-            )
-            parts += "HR (${data.heartRateBpm} bpm)"
+                val latestBpm = hrSamples.last().beatsPerMinute
+                parts += if (hrSamples.size > 1) {
+                    "HR (${hrSamples.size} pts, latest ${latestBpm} bpm)"
+                } else {
+                    "HR (${latestBpm} bpm)"
+                }
+            }
         }
 
         val rhr = data.restingHeartRateBpm
@@ -279,11 +315,14 @@ class HealthConnectManager(private val context: Context) {
 
         return runCatching {
             client.insertRecords(records)
-            val distKm = String.format("%.2f km", deltaDistanceMeters / 1000f)
+            val summaryParts = mutableListOf(sportTitle)
+            if (deltaSteps > 0) summaryParts += "$deltaSteps steps"
+            if (deltaDistanceMeters > 0) summaryParts += String.format("%.2f km", deltaDistanceMeters / 1000f)
+            if (deltaCalories > 0) summaryParts += "$deltaCalories kcal"
             HealthSyncResult(
                 success = true,
                 recordsWritten = records.size,
-                summary = "$sportTitle · $deltaSteps steps · $distKm"
+                summary = summaryParts.joinToString(" · ")
             )
         }.getOrElse { err ->
             HealthSyncResult(false, 0, err.message ?: "Workout sync failed")

@@ -33,13 +33,24 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 
-enum class SportOption(val label: String, val exerciseType: Int) {
-    FUTSAL("Futsal", ExerciseSessionRecord.EXERCISE_TYPE_SOCCER),
-    RUNNING("Run", ExerciseSessionRecord.EXERCISE_TYPE_RUNNING),
-    WALKING("Walk", ExerciseSessionRecord.EXERCISE_TYPE_WALKING),
-    STRENGTH("Gym", ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING),
-    HIIT("HIIT", ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING),
-    CYCLING("Ride", ExerciseSessionRecord.EXERCISE_TYPE_BIKING)
+enum class SportOption(
+    val label: String,
+    val exerciseType: Int,
+    val trackDistance: Boolean,
+    val trackSteps: Boolean
+) {
+    FUTSAL("Futsal", ExerciseSessionRecord.EXERCISE_TYPE_SOCCER, trackDistance = true, trackSteps = true),
+    FOOTBALL("Football", ExerciseSessionRecord.EXERCISE_TYPE_SOCCER, trackDistance = true, trackSteps = true),
+    RUNNING("Run", ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, trackDistance = true, trackSteps = true),
+    WALKING("Walk", ExerciseSessionRecord.EXERCISE_TYPE_WALKING, trackDistance = true, trackSteps = true),
+    HIKING("Hike", ExerciseSessionRecord.EXERCISE_TYPE_HIKING, trackDistance = true, trackSteps = true),
+    BASKETBALL("Basketball", ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL, trackDistance = true, trackSteps = true),
+    TENNIS("Tennis", ExerciseSessionRecord.EXERCISE_TYPE_TENNIS, trackDistance = true, trackSteps = true),
+    CYCLING("Ride", ExerciseSessionRecord.EXERCISE_TYPE_BIKING, trackDistance = true, trackSteps = false),
+    SWIMMING("Swim", ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL, trackDistance = true, trackSteps = false),
+    STRENGTH("Gym", ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING, trackDistance = false, trackSteps = false),
+    HIIT("HIIT", ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING, trackDistance = false, trackSteps = false),
+    YOGA("Yoga", ExerciseSessionRecord.EXERCISE_TYPE_YOGA, trackDistance = false, trackSteps = false)
 }
 
 
@@ -312,7 +323,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     syncSpo2 = s.syncSpo2,
                     syncSleep = s.syncSleep,
                     syncSteps = s.syncSteps,
-                    syncCalories = s.syncCalories
+                    syncCalories = s.syncCalories,
+                    hrIntervalMinutes = s.autoHrIntervalMinutes.coerceAtLeast(10)
                 )
             )
             _isSyncing.value = false
@@ -402,7 +414,13 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 distMeters = d.distanceMeters,
                 cals = d.calories
             )
-            showToast("${sport.label} started — leave phone in bag, ring tracks delta")
+            showToast(
+                when {
+                    sport.trackDistance && sport.trackSteps -> "${sport.label} started — tracking steps, distance, HR & kcal"
+                    sport.trackDistance -> "${sport.label} started — tracking distance, HR & kcal"
+                    else -> "${sport.label} started — tracking time, HR & kcal"
+                }
+            )
         }
     }
 
@@ -440,8 +458,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 exerciseType = sport.exerciseType,
                 startTime = startInstant,
                 endTime = endInstant,
-                deltaSteps = deltaSteps,
-                deltaDistanceMeters = deltaDist,
+                deltaSteps = if (sport.trackSteps) deltaSteps else 0,
+                deltaDistanceMeters = if (sport.trackDistance) deltaDist else 0,
                 deltaCalories = deltaCals,
                 hrSamples = buildWindowHrSamples(d, startInstant, endInstant, s.autoHrIntervalMinutes)
             )
@@ -502,8 +520,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 exerciseType = sport.exerciseType,
                 startTime = Instant.ofEpochSecond(startSec),
                 endTime = Instant.ofEpochSecond(endSec),
-                deltaSteps = dSteps,
-                deltaDistanceMeters = dDist,
+                deltaSteps = if (sport.trackSteps) dSteps else 0,
+                deltaDistanceMeters = if (sport.trackDistance) dDist else 0,
                 deltaCalories = dCals,
                 hrSamples = windowHrs
             )
