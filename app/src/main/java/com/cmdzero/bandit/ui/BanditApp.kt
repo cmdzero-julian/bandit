@@ -274,7 +274,6 @@ fun BanditApp(
                                 hcAvailable = hcAvailable,
                                 hcGranted = hcGranted,
                                 isSyncing = isSyncing,
-                                isEstimatingBp = isEstimatingBp,
                                 lastSyncTime = lastSyncTime,
                                 syncHistory = syncHistory,
                                 live = live,
@@ -687,7 +686,6 @@ private fun CircularGauge(
 private fun HealthConnectQuickCard(
     hcGranted: Boolean,
     isSyncing: Boolean,
-    isEstimatingBp: Boolean,
     lastSyncTime: String,
     activeMetricsCount: Int,
     onSyncNow: () -> Unit
@@ -762,7 +760,6 @@ private fun SportSessionCard(
     isSyncing: Boolean,
     onStartWorkout: (SportOption) -> Unit,
     onFinishWorkout: () -> Unit,
-    onEstimateBp: () -> Unit,
     onCancelWorkout: () -> Unit,
     onLogPastWorkout: (SportOption, Int, Int) -> Unit,
     previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
@@ -1403,7 +1400,6 @@ private fun GoogleSyncScreen(
     hcAvailable: Boolean,
     hcGranted: Boolean,
     isSyncing: Boolean,
-    isEstimatingBp: Boolean,
     lastSyncTime: String,
     syncHistory: List<SyncLogItem>,
     live: RingLiveData,
