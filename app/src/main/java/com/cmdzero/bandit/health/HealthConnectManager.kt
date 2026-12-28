@@ -34,7 +34,11 @@ data class HealthSyncOptions(
     val syncSleep: Boolean = true,
     val syncSteps: Boolean = true,
     val syncCalories: Boolean = false,
-    val hrIntervalMinutes: Int = 10
+    val hrIntervalMinutes: Int = 10,
+    val profileAge: Int = 30,
+    val profileWeightKg: Int = 75,
+    val profileHeightCm: Int = 175,
+    val profileSex: String = "M"
 )
 
 data class HealthSyncResult(
@@ -213,8 +217,17 @@ class HealthConnectManager(private val context: Context) {
             }
         }
 
+        val effectiveActiveCals = CalorieCalculator.estimateDailyActiveCalories(
+            ringCalories = data.calories,
+            steps = data.steps,
+            storedHrTimed = data.storedHrTimed,
+            age = options.profileAge,
+            weightKg = options.profileWeightKg,
+            heightCm = options.profileHeightCm,
+            sex = options.profileSex
+        )
         if (options.syncCalories &&
-            data.calories > 0 &&
+            effectiveActiveCals > 0 &&
             granted.contains(HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class))
         ) {
             records += ActiveCaloriesBurnedRecord(
@@ -222,10 +235,10 @@ class HealthConnectManager(private val context: Context) {
                 startZoneOffset = offset,
                 endTime = now,
                 endZoneOffset = offset,
-                energy = Energy.kilocalories(data.calories.toDouble()),
+                energy = Energy.kilocalories(effectiveActiveCals.toDouble()),
                 metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-kcal-$today")
             )
-            parts += "Calories (${data.calories})"
+            parts += "Active kcal ($effectiveActiveCals)"
         }
 
         if (options.syncSleep &&

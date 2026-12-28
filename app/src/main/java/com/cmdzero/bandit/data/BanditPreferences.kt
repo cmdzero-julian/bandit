@@ -20,7 +20,11 @@ data class DailyTrendPoint(
     val readinessScore: Int,
     val rhrBpm: Int,
     val strainScore: Int,
-    val steps: Int
+    val steps: Int,
+    val calories: Int = 0,
+    val deepMinutes: Int = 0,
+    val remMinutes: Int = 0,
+    val spo2Pct: Int = 0
 )
 
 data class ActivitySnapshot(
@@ -90,7 +94,11 @@ data class BanditSettings(
     val lastWorkoutNudgeEpoch: Long = 0L,
     val lastHrAlertEpoch: Long = 0L,
     val maxHrBpm: Int = 190,
-    val sleepGoalMinutes: Int = 450
+    val sleepGoalMinutes: Int = 450,
+    val profileAge: Int = 30,
+    val profileWeightKg: Int = 75,
+    val profileHeightCm: Int = 175,
+    val profileSex: String = "M"
 ) {
     fun displayRingName(): String =
         customRingName?.trim()?.takeIf { it.isNotEmpty() }
@@ -153,6 +161,10 @@ class BanditPreferences(private val context: Context) {
         val LAST_HR_ALERT_EPOCH = longPreferencesKey("last_hr_alert_epoch")
         val MAX_HR_BPM = intPreferencesKey("max_hr_bpm")
         val SLEEP_GOAL_MIN = intPreferencesKey("sleep_goal_min")
+        val PROFILE_AGE = intPreferencesKey("profile_age")
+        val PROFILE_WEIGHT_KG = intPreferencesKey("profile_weight_kg")
+        val PROFILE_HEIGHT_CM = intPreferencesKey("profile_height_cm")
+        val PROFILE_SEX = stringPreferencesKey("profile_sex")
     }
 
     val settingsFlow: Flow<BanditSettings> = context.dataStore.data.map { p ->
@@ -209,7 +221,11 @@ class BanditPreferences(private val context: Context) {
             lastWorkoutNudgeEpoch = p[Keys.LAST_WORKOUT_NUDGE_EPOCH] ?: 0L,
             lastHrAlertEpoch = p[Keys.LAST_HR_ALERT_EPOCH] ?: 0L,
             maxHrBpm = p[Keys.MAX_HR_BPM] ?: 190,
-            sleepGoalMinutes = p[Keys.SLEEP_GOAL_MIN] ?: 450
+            sleepGoalMinutes = p[Keys.SLEEP_GOAL_MIN] ?: 450,
+            profileAge = p[Keys.PROFILE_AGE] ?: 30,
+            profileWeightKg = p[Keys.PROFILE_WEIGHT_KG] ?: 75,
+            profileHeightCm = p[Keys.PROFILE_HEIGHT_CM] ?: 175,
+            profileSex = p[Keys.PROFILE_SEX] ?: "M"
         )
     }
 
@@ -217,6 +233,17 @@ class BanditPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.RING_ADDRESS] = address
             it[Keys.RING_NAME] = name
+        }
+    }
+
+    suspend fun setBodyProfile(age: Int, weightKg: Int, heightCm: Int, sex: String) {
+        val safeAge = age.coerceIn(14, 95)
+        context.dataStore.edit {
+            it[Keys.PROFILE_AGE] = safeAge
+            it[Keys.PROFILE_WEIGHT_KG] = weightKg.coerceIn(35, 220)
+            it[Keys.PROFILE_HEIGHT_CM] = heightCm.coerceIn(120, 230)
+            it[Keys.PROFILE_SEX] = if (sex.equals("F", ignoreCase = true)) "F" else "M"
+            it[Keys.MAX_HR_BPM] = (220 - safeAge).coerceIn(130, 210)
         }
     }
 
@@ -373,11 +400,15 @@ class BanditPreferences(private val context: Context) {
                 readinessScore = if (point.readinessScore > 0) point.readinessScore else (prev?.readinessScore ?: 0),
                 rhrBpm = if (point.rhrBpm > 0) point.rhrBpm else (prev?.rhrBpm ?: 0),
                 strainScore = maxOf(point.strainScore, prev?.strainScore ?: 0),
-                steps = maxOf(point.steps, prev?.steps ?: 0)
+                steps = maxOf(point.steps, prev?.steps ?: 0),
+                calories = maxOf(point.calories, prev?.calories ?: 0),
+                deepMinutes = maxOf(point.deepMinutes, prev?.deepMinutes ?: 0),
+                remMinutes = maxOf(point.remMinutes, prev?.remMinutes ?: 0),
+                spo2Pct = if (point.spo2Pct > 0) point.spo2Pct else (prev?.spo2Pct ?: 0)
             )
             val trimmed = map.values.sortedBy { it.dateIso }
             p[Keys.DAILY_TRENDS_CSV] = trimmed.joinToString(";") {
-                "${it.dateIso},${it.sleepMinutes},${it.readinessScore},${it.rhrBpm},${it.strainScore},${it.steps}"
+                "${it.dateIso},${it.sleepMinutes},${it.readinessScore},${it.rhrBpm},${it.strainScore},${it.steps},${it.calories},${it.deepMinutes},${it.remMinutes},${it.spo2Pct}"
             }
         }
     }
@@ -474,7 +505,11 @@ class BanditPreferences(private val context: Context) {
                 val rhr = parts[3].toIntOrNull() ?: return@mapNotNull null
                 val stn = parts[4].toIntOrNull() ?: return@mapNotNull null
                 val stp = parts[5].toIntOrNull() ?: return@mapNotNull null
-                DailyTrendPoint(date, sl, rd, rhr, stn, stp)
+                val cal = parts.getOrNull(6)?.toIntOrNull() ?: 0
+                val deep = parts.getOrNull(7)?.toIntOrNull() ?: 0
+                val rem = parts.getOrNull(8)?.toIntOrNull() ?: 0
+                val spo2 = parts.getOrNull(9)?.toIntOrNull() ?: 0
+                DailyTrendPoint(date, sl, rd, rhr, stn, stp, cal, deep, rem, spo2)
             }.sortedBy { it.dateIso }
         }
 

@@ -78,6 +78,7 @@ import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.data.DailyTrendPoint
+import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
@@ -108,6 +109,7 @@ fun BanditApp(
     val hcAvailable by viewModel.hcAvailable.collectAsState()
     val hcGranted by viewModel.hcGranted.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val isPullingRing by viewModel.isPullingRing.collectAsState()
     val isEstimatingBp by viewModel.isEstimatingBp.collectAsState()
     val themeOverride by viewModel.themeModeOverride.collectAsState()
     val themeMode = themeOverride ?: settings.themeMode
@@ -277,7 +279,9 @@ fun BanditApp(
                                     if (!hcGranted) onRequestHealthPermissions()
                                     else viewModel.logPastSportSession(sport, startAgo, dur)
                                 },
-                                previewPastWindow = { startAgo, dur -> viewModel.estimatePastWindowDelta(startAgo, dur) }
+                                previewPastWindow = { startAgo, dur -> viewModel.estimatePastWindowDelta(startAgo, dur) },
+                                isPullingRing = isPullingRing,
+                                onPullRing = { viewModel.pullFromRingOnly() }
                             )
 
                             BanditTab.SYNC -> GoogleSyncScreen(
@@ -311,6 +315,7 @@ fun BanditApp(
                                 onDisconnect = { viewModel.disconnectRing() },
                                 onFindRing = { viewModel.toggleFindMyRing() },
                                 onSyncClock = { viewModel.bleManager.syncClock(); viewModel.showToast("Clock sync sent to ring") },
+                                onPullRing = { viewModel.pullFromRingOnly() },
                                 onAutoHrChange = { viewModel.setAutoHrInterval(it) },
                                 onSelfieChange = { viewModel.setSelfieGesture(it) },
                                 onAutoReconnectChange = { viewModel.setAutoReconnect(it) },
@@ -318,6 +323,7 @@ fun BanditApp(
                                 isBatteryUnrestricted = isBatteryUnrestricted,
                                 onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
                                 onRenameRing = { viewModel.setCustomRingName(it) },
+                                onUpdateBodyProfile = { age, w, h, sex -> viewModel.setBodyProfile(age, w, h, sex) },
                                 onToggleAlert = { key, on -> viewModel.setAlertToggle(key, on) },
                                 onChangeHrThresholds = { hi, lo -> viewModel.setHrThresholds(hi, lo) },
                                 onToast = { viewModel.showToast(it) }
@@ -473,11 +479,90 @@ private fun TodayScreen(
     onEstimateBp: () -> Unit,
     onCancelWorkout: () -> Unit,
     onLogPastWorkout: (SportOption, Int, Int) -> Unit,
-    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
+    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>,
+    isPullingRing: Boolean,
+    onPullRing: () -> Unit
 ) {
+    val todayDate = LocalDate.now()
+    var selectedDate by remember { mutableStateOf(todayDate) }
+    var activePopout by remember { mutableStateOf(TodayPopout.NONE) }
+    val isToday = selectedDate == todayDate
+
+    val savedTrends = remember(settings.dailyTrendsCsv) {
+        BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
+    }
+    val todayActiveCals = CalorieCalculator.estimateDailyActiveCalories(
+        ringCalories = live.calories,
+        steps = live.steps,
+        storedHrTimed = live.storedHrTimed,
+        age = settings.profileAge,
+        weightKg = settings.profileWeightKg,
+        heightCm = settings.profileHeightCm,
+        sex = settings.profileSex
+    )
+    val todayPoint = DailyTrendPoint(
+        dateIso = todayDate.toString(),
+        sleepMinutes = live.sleepBlocks.size * 15,
+        readinessScore = recovery.readinessScore ?: 0,
+        rhrBpm = recovery.rhrBpm ?: 0,
+        strainScore = recovery.strainScore,
+        steps = live.steps,
+        calories = todayActiveCals,
+        deepMinutes = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } },
+        remMinutes = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } },
+        spo2Pct = live.spo2Percent ?: 0
+    )
+    val allPointsByDate = remember(savedTrends, todayPoint) {
+        val m = savedTrends.associateBy { it.dateIso }.toMutableMap()
+        m[todayDate.toString()] = todayPoint
+        m
+    }
+    val selectedPoint = allPointsByDate[selectedDate.toString()] ?: DailyTrendPoint(
+        dateIso = selectedDate.toString(),
+        sleepMinutes = 0,
+        readinessScore = 0,
+        rhrBpm = 0,
+        strainScore = 0,
+        steps = 0
+    )
+    val previousPoint = allPointsByDate[selectedDate.minusDays(1).toString()]
+    val last7Points = (1L..7L).mapNotNull { allPointsByDate[selectedDate.minusDays(it).toString()] }
+    val avg7dPoint = if (last7Points.isNotEmpty()) {
+        val rhrVals = last7Points.map { it.rhrBpm }.filter { it > 0 }
+        val rdVals = last7Points.map { it.readinessScore }.filter { it > 0 }
+        DailyTrendPoint(
+            dateIso = "7d avg",
+            sleepMinutes = last7Points.map { it.sleepMinutes }.average().toInt(),
+            readinessScore = if (rdVals.isNotEmpty()) rdVals.average().toInt() else 0,
+            rhrBpm = if (rhrVals.isNotEmpty()) rhrVals.average().toInt() else 0,
+            strainScore = last7Points.map { it.strainScore }.average().toInt(),
+            steps = last7Points.map { it.steps }.average().toInt(),
+            calories = last7Points.map { it.calories }.average().toInt()
+        )
+    } else null
+
+    val effectiveRecovery = if (isToday) recovery else {
+        val slScore = if (selectedPoint.sleepMinutes > 0) ((selectedPoint.sleepMinutes / 450f) * 100f).toInt().coerceIn(0, 100) else null
+        RecoveryBreakdown(
+            sleepScore = slScore,
+            readinessScore = selectedPoint.readinessScore.takeIf { it > 0 },
+            strainScore = selectedPoint.strainScore,
+            statusLabel = if (selectedPoint.readinessScore >= 70) "Ready" else if (selectedPoint.steps > 0) "Logged" else "No Data",
+            rhrBpm = selectedPoint.rhrBpm.takeIf { it > 0 },
+            rhrBaseline7d = avg7dPoint?.rhrBpm?.takeIf { it > 0 },
+            deepSleepPct = if (selectedPoint.sleepMinutes > 0 && selectedPoint.deepMinutes > 0) (selectedPoint.deepMinutes * 100 / selectedPoint.sleepMinutes) else null,
+            spo2Pct = selectedPoint.spo2Pct.takeIf { it > 0 }
+        )
+    }
+
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            DailyOverviewCard(live, recovery)
+            DailyOverviewCard(
+                live = live,
+                recovery = effectiveRecovery,
+                overrideSleepMinutes = if (isToday) null else selectedPoint.sleepMinutes,
+                overrideSteps = if (isToday) null else selectedPoint.steps
+            )
             HealthConnectQuickCard(
                 hcGranted = hcGranted,
                 isSyncing = isSyncing,
@@ -514,7 +599,12 @@ private fun TodayScreen(
                 metricUnits = settings.metricUnits,
                 onMeasureHr = onMeasureHr,
                 onMeasureSpo2 = onMeasureSpo2,
-                onEstimateBp = onEstimateBp
+                onEstimateBp = onEstimateBp,
+                selectedPoint = selectedPoint,
+                isToday = isToday,
+                onOpenSleepPopout = { activePopout = TodayPopout.SLEEP },
+                onOpenHrPopout = { activePopout = TodayPopout.HEART_RATE },
+                onOpenActivityPopout = { activePopout = TodayPopout.ACTIVITY }
             )
             SevenDayTrendsCard(
                 trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
@@ -529,23 +619,72 @@ private fun TodayScreen(
         }
     }
 
-    if (isFoldWide) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
-            Box(Modifier.weight(1f)) { left() }
-            Box(Modifier.weight(1f)) { right() }
-        }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        DaySwitcherBar(
+            selectedDate = selectedDate,
+            todayDate = todayDate,
+            isPullingRing = isPullingRing,
+            onPrevDay = { selectedDate = selectedDate.minusDays(1) },
+            onNextDay = { if (selectedDate < todayDate) selectedDate = selectedDate.plusDays(1) },
+            onJumpToday = { selectedDate = todayDate },
+            onOpenCompare = { activePopout = TodayPopout.COMPARE },
+            onPullRing = onPullRing
+        )
+        if (isFoldWide) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+                Box(Modifier.weight(1f)) { left() }
+                Box(Modifier.weight(1f)) { right() }
+            }
+        } else {
             left()
             right()
         }
     }
+
+    val dayFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM") }
+    when (activePopout) {
+        TodayPopout.COMPARE -> DayComparePopout(
+            selectedLabel = if (isToday) "Today" else selectedDate.format(dayFmt),
+            selectedPoint = selectedPoint,
+            previousPoint = previousPoint,
+            avg7dPoint = avg7dPoint,
+            onDismiss = { activePopout = TodayPopout.NONE }
+        )
+        TodayPopout.SLEEP -> SleepDetailPopout(
+            live = live,
+            selectedPoint = selectedPoint,
+            isToday = isToday,
+            sleepGoalMinutes = settings.sleepGoalMinutes,
+            onDismiss = { activePopout = TodayPopout.NONE }
+        )
+        TodayPopout.HEART_RATE -> HeartRateDetailPopout(
+            live = live,
+            settings = settings,
+            recovery = recovery,
+            onMeasureHr = onMeasureHr,
+            onDismiss = { activePopout = TodayPopout.NONE }
+        )
+        TodayPopout.ACTIVITY -> ActivityDetailPopout(
+            live = live,
+            settings = settings,
+            selectedPoint = selectedPoint,
+            isToday = isToday,
+            onDismiss = { activePopout = TodayPopout.NONE }
+        )
+        TodayPopout.NONE -> Unit
+    }
 }
 
 @Composable
-private fun DailyOverviewCard(live: RingLiveData, recovery: RecoveryBreakdown) {
+private fun DailyOverviewCard(
+    live: RingLiveData,
+    recovery: RecoveryBreakdown,
+    overrideSleepMinutes: Int? = null,
+    overrideSteps: Int? = null
+) {
     val c = LocalBanditColors.current
-    val sleepMinutes = live.sleepBlocks.size * 15
+    val sleepMinutes = overrideSleepMinutes ?: (live.sleepBlocks.size * 15)
+    val displaySteps = overrideSteps ?: live.steps
     val sleepSub = if (sleepMinutes > 0) "${sleepMinutes / 60}h ${sleepMinutes % 60}m" else "No sleep"
     val rhrDeltaText = if (recovery.rhrBpm != null && recovery.rhrBaseline7d != null) {
         val diff = recovery.rhrBpm - recovery.rhrBaseline7d
@@ -621,7 +760,7 @@ private fun DailyOverviewCard(live: RingLiveData, recovery: RecoveryBreakdown) {
                 CircularGauge(
                     label = "Strain",
                     valueText = "${recovery.strainScore}%",
-                    subText = if (live.steps >= 1000) String.format("%.1fk", live.steps / 1000f) else "${live.steps}",
+                    subText = if (displaySteps >= 1000) String.format("%.1fk", displaySteps / 1000f) else "$displaySteps",
                     progress = recovery.strainScore / 100f,
                     accent = c.accentActivity
                 )
@@ -1024,17 +1163,35 @@ private fun HealthMonitorGrid(
     metricUnits: Boolean,
     onMeasureHr: () -> Unit,
     onMeasureSpo2: () -> Unit,
-    onEstimateBp: () -> Unit
+    onEstimateBp: () -> Unit,
+    selectedPoint: DailyTrendPoint,
+    isToday: Boolean,
+    onOpenSleepPopout: () -> Unit,
+    onOpenHrPopout: () -> Unit,
+    onOpenActivityPopout: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val deepMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
-    val remMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
-    val lightMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
-    val totalSleep = live.sleepBlocks.size * 15
+    val deepMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
+    val remMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
+    val totalSleep = if (isToday) live.sleepBlocks.size * 15 else selectedPoint.sleepMinutes
+    val lightMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } } else (totalSleep - deepMin - remMin).coerceAtLeast(0)
+    val displaySteps = if (isToday) live.steps else selectedPoint.steps
+    val displayActiveCals = if (isToday) {
+        CalorieCalculator.estimateDailyActiveCalories(
+            ringCalories = live.calories,
+            steps = live.steps,
+            storedHrTimed = live.storedHrTimed,
+            age = settings.profileAge,
+            weightKg = settings.profileWeightKg,
+            heightCm = settings.profileHeightCm,
+            sex = settings.profileSex
+        )
+    } else selectedPoint.calories
+    val displayDistMeters = if (isToday) live.distanceMeters else (displaySteps * 0.72).toInt()
     val distStr = if (metricUnits) {
-        String.format("%.2f km", live.distanceMeters / 1000f)
+        String.format("%.2f km", displayDistMeters / 1000f)
     } else {
-        String.format("%.2f mi", (live.distanceMeters / 1000f) * 0.621371f)
+        String.format("%.2f mi", (displayDistMeters / 1000f) * 0.621371f)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1049,8 +1206,8 @@ private fun HealthMonitorGrid(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Heart Rate Tile
-            BevelCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(15.dp)) {
+            // Heart Rate Tile (tap for popout)
+            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenHrPopout), contentPadding = PaddingValues(15.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Heart Rate", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
@@ -1108,8 +1265,8 @@ private fun HealthMonitorGrid(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Sleep Tile
-            BevelCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(15.dp)) {
+            // Sleep Tile (tap for popout)
+            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenSleepPopout), contentPadding = PaddingValues(15.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Last Sleep", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
@@ -1147,21 +1304,21 @@ private fun HealthMonitorGrid(
                 }
             }
 
-            // Steps Tile
-            BevelCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(15.dp)) {
+            // Steps Tile (tap for popout)
+            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenActivityPopout), contentPadding = PaddingValues(15.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Steps", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentActivity))
                     }
                     Text(
-                        text = String.format("%,d", live.steps),
+                        text = String.format("%,d", displaySteps),
                         fontFamily = GeistMono,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 20.sp,
                         color = c.textPrimary
                     )
-                    val pct = (live.steps / 8000f).coerceIn(0.03f, 1f)
+                    val pct = (displaySteps / 8000f).coerceIn(0.03f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1179,7 +1336,7 @@ private fun HealthMonitorGrid(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(distStr, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
-                        Text("${live.calories} kcal", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                        Text("$displayActiveCals kcal", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
                     }
                 }
             }
@@ -1718,6 +1875,7 @@ private fun RingSettingsScreen(
     onDisconnect: () -> Unit,
     onFindRing: () -> Unit,
     onSyncClock: () -> Unit,
+    onPullRing: () -> Unit,
     onAutoHrChange: (Int) -> Unit,
     onSelfieChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
@@ -1725,6 +1883,7 @@ private fun RingSettingsScreen(
     isBatteryUnrestricted: Boolean,
     onRequestBatteryUnrestricted: () -> Unit,
     onRenameRing: (String) -> Unit,
+    onUpdateBodyProfile: (Int, Int, Int, String) -> Unit,
     onToggleAlert: (String, Boolean) -> Unit,
     onChangeHrThresholds: (Int, Int) -> Unit,
     onToast: (String) -> Unit
@@ -1903,6 +2062,17 @@ private fun RingSettingsScreen(
                                     fontSize = 12.sp,
                                     color = c.bgCanvas
                                 )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.bgPill)
+                                    .clickable(onClick = onPullRing)
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Pull Ring", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
                             }
                             Box(
                                 modifier = Modifier
@@ -2160,6 +2330,97 @@ private fun RingSettingsScreen(
                             Text("OK", fontFamily = GeistMono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.accentVitals)
                         }
                     }
+                }
+            }
+
+            // Body Profile for Keytel HR Active Calories & Max HR Zones
+            BevelCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val bmr = CalorieCalculator.bmrPerDay(
+                        settings.profileAge,
+                        settings.profileWeightKg,
+                        settings.profileHeightCm,
+                        settings.profileSex
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Body Profile (Active Burn)", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
+                        Text("BMR ~${bmr} kcal/d", fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Sex", fontFamily = GeistSans, fontSize = 13.sp, color = c.textPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("M" to "Male", "F" to "Female").forEach { (code, label) ->
+                                val active = settings.profileSex.equals(code, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (active) c.textPrimary else c.bgPill)
+                                        .clickable {
+                                            onUpdateBodyProfile(settings.profileAge, settings.profileWeightKg, settings.profileHeightCm, code)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(label, fontFamily = GeistSans, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (active) c.bgCanvas else c.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Age", fontFamily = GeistSans, fontSize = 13.sp, color = c.textPrimary)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile((settings.profileAge - 1).coerceAtLeast(14), settings.profileWeightKg, settings.profileHeightCm, settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("−", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                            Text("${settings.profileAge} yrs", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile((settings.profileAge + 1).coerceAtMost(95), settings.profileWeightKg, settings.profileHeightCm, settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("+", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Weight", fontFamily = GeistSans, fontSize = 13.sp, color = c.textPrimary)
+                        val wLabel = if (settings.metricUnits) "${settings.profileWeightKg} kg" else "${(settings.profileWeightKg * 2.20462).toInt()} lb"
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile(settings.profileAge, (settings.profileWeightKg - 1).coerceAtLeast(35), settings.profileHeightCm, settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("−", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                            Text(wLabel, fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile(settings.profileAge, (settings.profileWeightKg + 1).coerceAtMost(220), settings.profileHeightCm, settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("+", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Height", fontFamily = GeistSans, fontSize = 13.sp, color = c.textPrimary)
+                        val hLabel = if (settings.metricUnits) "${settings.profileHeightCm} cm" else "${(settings.profileHeightCm / 2.54).toInt()} in"
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile(settings.profileAge, settings.profileWeightKg, (settings.profileHeightCm - 1).coerceAtLeast(120), settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("−", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                            Text(hLabel, fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.bgPill)
+                                    .clickable { onUpdateBodyProfile(settings.profileAge, settings.profileWeightKg, (settings.profileHeightCm + 1).coerceAtMost(230), settings.profileSex) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text("+", fontFamily = GeistMono, fontSize = 13.sp, color = c.textPrimary) }
+                        }
+                    }
+                    Text(
+                        text = "Used for Keytel HR workout burn, weight-scaled daily active kcal & Max HR (${settings.maxHrBpm} bpm).",
+                        fontFamily = GeistSans,
+                        fontSize = 11.sp,
+                        color = c.textTertiary
+                    )
                 }
             }
 

@@ -15,6 +15,7 @@ import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.health.BanditSyncWorker
 import com.cmdzero.bandit.health.BatteryNotifier
+import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.health.HealthConnectManager
 import com.cmdzero.bandit.health.HealthSyncOptions
 import kotlinx.coroutines.delay
@@ -95,6 +96,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _isPullingRing = MutableStateFlow(false)
+    val isPullingRing: StateFlow<Boolean> = _isPullingRing.asStateFlow()
+
     private val _lastSyncTime = MutableStateFlow("Not synced yet")
     private val _themeModeOverride = MutableStateFlow<String?>(null)
     val themeModeOverride: StateFlow<String?> = _themeModeOverride.asStateFlow()
@@ -166,6 +170,18 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 val rec = computeRecovery(d, settings.value)
                 val sleepMin = d.sleepBlocks.size * 15
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
+                    val sCur = settings.value
+                    val activeCals = CalorieCalculator.estimateDailyActiveCalories(
+                        ringCalories = d.calories,
+                        steps = d.steps,
+                        storedHrTimed = d.storedHrTimed,
+                        age = sCur.profileAge,
+                        weightKg = sCur.profileWeightKg,
+                        heightCm = sCur.profileHeightCm,
+                        sex = sCur.profileSex
+                    )
+                    val deepMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+                    val remMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
                     prefs.recordDailyTrend(
                         DailyTrendPoint(
                             dateIso = todayIso,
@@ -173,7 +189,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                             readinessScore = rec.readinessScore ?: 0,
                             rhrBpm = rec.rhrBpm ?: 0,
                             strainScore = rec.strainScore,
-                            steps = d.steps
+                            steps = d.steps,
+                            calories = activeCals,
+                            deepMinutes = deepMin,
+                            remMinutes = remMin,
+                            spo2Pct = d.spo2Percent ?: 0
                         )
                     )
                 }
@@ -344,7 +364,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             _isSyncing.value = true
             if (liveData.value.connectionState == ConnectionState.CONNECTED) {
                 bleManager.pullAllData()
-                delay(4800)
+                delay(6200)
             }
             val s = settings.value
             val result = healthConnect.syncRingData(
@@ -356,7 +376,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     syncSleep = s.syncSleep,
                     syncSteps = s.syncSteps,
                     syncCalories = s.syncCalories,
-                    hrIntervalMinutes = s.autoHrIntervalMinutes.coerceAtLeast(10)
+                    hrIntervalMinutes = s.autoHrIntervalMinutes.coerceAtLeast(10),
+                    profileAge = s.profileAge,
+                    profileWeightKg = s.profileWeightKg,
+                    profileHeightCm = s.profileHeightCm,
+                    profileSex = s.profileSex
                 )
             )
             _isSyncing.value = false
@@ -484,6 +508,20 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             val deltaSteps = (d.steps - s.activeWorkoutStartSteps).coerceAtLeast(0)
             val deltaDist = (d.distanceMeters - s.activeWorkoutStartDist).coerceAtLeast(0)
             val deltaCals = (d.calories - s.activeWorkoutStartCals).coerceAtLeast(0)
+            val windowHrs = buildWindowHrSamples(d, startInstant, endInstant, s.autoHrIntervalMinutes)
+            val durationMin = ((endInstant.epochSecond - startInstant.epochSecond).coerceAtLeast(60L)) / 60.0
+            val avgHr = if (windowHrs.isNotEmpty()) windowHrs.map { it.second }.average() else null
+            val activeCals = CalorieCalculator.estimateWorkoutActiveCalories(
+                durationMinutes = durationMin,
+                avgHrBpm = avgHr,
+                ringDeltaCalories = deltaCals,
+                sportKey = sport.name,
+                trackSteps = sport.trackSteps,
+                age = s.profileAge,
+                weightKg = s.profileWeightKg,
+                heightCm = s.profileHeightCm,
+                sex = s.profileSex
+            )
 
             val res = healthConnect.writeWorkoutSession(
                 sportTitle = sport.label,
@@ -492,8 +530,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 endTime = endInstant,
                 deltaSteps = if (sport.trackSteps) deltaSteps else 0,
                 deltaDistanceMeters = if (sport.trackDistance) deltaDist else 0,
-                deltaCalories = deltaCals,
-                hrSamples = buildWindowHrSamples(d, startInstant, endInstant, s.autoHrIntervalMinutes)
+                deltaCalories = activeCals,
+                hrSamples = windowHrs
             )
             prefs.clearWorkout()
             _isSyncing.value = false
@@ -547,6 +585,19 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 settings.value.autoHrIntervalMinutes
             )
 
+            val sNow = settings.value
+            val avgHr = if (windowHrs.isNotEmpty()) windowHrs.map { it.second }.average() else null
+            val activeCals = CalorieCalculator.estimateWorkoutActiveCalories(
+                durationMinutes = durationMinutes.toDouble(),
+                avgHrBpm = avgHr,
+                ringDeltaCalories = dCals,
+                sportKey = sport.name,
+                trackSteps = sport.trackSteps,
+                age = sNow.profileAge,
+                weightKg = sNow.profileWeightKg,
+                heightCm = sNow.profileHeightCm,
+                sex = sNow.profileSex
+            )
             val res = healthConnect.writeWorkoutSession(
                 sportTitle = sport.label,
                 exerciseType = sport.exerciseType,
@@ -554,7 +605,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 endTime = Instant.ofEpochSecond(endSec),
                 deltaSteps = if (sport.trackSteps) dSteps else 0,
                 deltaDistanceMeters = if (sport.trackDistance) dDist else 0,
-                deltaCalories = dCals,
+                deltaCalories = activeCals,
                 hrSamples = windowHrs
             )
             _isSyncing.value = false
@@ -666,6 +717,46 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         } else if (liveData.value.connectionState == ConnectionState.CONNECTED && (nowSec - lastResumePullEpoch) >= 120L) {
             lastResumePullEpoch = nowSec
             bleManager.pullAllData()
+        }
+    }
+
+    fun setBodyProfile(age: Int, weightKg: Int, heightCm: Int, sex: String) {
+        viewModelScope.launch {
+            prefs.setBodyProfile(age, weightKg, heightCm, sex)
+        }
+    }
+
+    fun pullFromRingOnly() {
+        if (_isPullingRing.value) return
+        val s = settings.value
+        if (liveData.value.connectionState != ConnectionState.CONNECTED && s.savedRingAddress == null) {
+            showToast("Pair a ring first")
+            return
+        }
+        viewModelScope.launch {
+            _isPullingRing.value = true
+            try {
+                if (liveData.value.connectionState == ConnectionState.CONNECTED) {
+                    bleManager.pullAllData()
+                    delay(6200)
+                } else if (s.savedRingAddress != null) {
+                    bleManager.connect(s.savedRingAddress, s.displayRingName())
+                    var waited = 0
+                    while (waited < 10_000 && !bleManager.gattReady.value) {
+                        delay(350)
+                        waited += 350
+                    }
+                    if (bleManager.gattReady.value) {
+                        delay(7200)
+                    }
+                }
+                val d = liveData.value
+                val hrStr = d.heartRateBpm?.let { "$it bpm" } ?: "HR —"
+                val batStr = d.batteryPercent?.let { "$it%" } ?: "—"
+                showToast("Ring updated · ${d.steps} steps · $hrStr · $batStr")
+            } finally {
+                _isPullingRing.value = false
+            }
         }
     }
 

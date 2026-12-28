@@ -95,6 +95,7 @@ class BanditBleManager(private val context: Context) {
     private val writeQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
     @Volatile private var writeInFlight = false
     private var findJob: Job? = null
+    @Volatile private var lastLiveHrMs: Long = 0L
     @Volatile private var finderTargetAddress: String? = null
 
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -512,6 +513,7 @@ class BanditBleManager(private val context: Context) {
                 "Activity: ${decoded.steps} steps, ${decoded.distanceMeters}m, ${decoded.calories} kcal"
             }
             is DecodedPacket.LiveHeartRate -> {
+                lastLiveHrMs = System.currentTimeMillis()
                 _liveData.update { cur ->
                     val updated = (cur.hrHistory + decoded.bpm).takeLast(32)
                     cur.copy(
@@ -534,8 +536,11 @@ class BanditBleManager(private val context: Context) {
                         val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else (cur.storedHrHistory + bpm).takeLast(96)
                         val merged = (cur.hrHistory + bpm).takeLast(64)
                         val enrichedSleep = SleepRemEstimator.enrichWithEstimatedRem(cur.sleepBlocks, sortedTimed)
+                        val latestStoredBpm = sortedTimed.lastOrNull()?.second ?: bpm
+                        val recentLive = (System.currentTimeMillis() - lastLiveHrMs) < 90_000L
+                        val refreshedHr = if (recentLive && cur.heartRateBpm != null) cur.heartRateBpm else latestStoredBpm
                         cur.copy(
-                            heartRateBpm = cur.heartRateBpm ?: bpm,
+                            heartRateBpm = refreshedHr,
                             hrHistory = merged,
                             storedHrHistory = histBpms,
                             storedHrTimed = sortedTimed,

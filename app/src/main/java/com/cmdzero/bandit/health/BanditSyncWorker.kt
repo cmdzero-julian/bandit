@@ -114,14 +114,29 @@ class BanditSyncWorker(
 
                 val sleepMin = snap.sleepBlocks.size * 15
                 if (snap.steps > 0 || sleepMin > 0 || snap.restingHeartRateBpm != null) {
+                    val activeCals = CalorieCalculator.estimateDailyActiveCalories(
+                        ringCalories = snap.calories,
+                        steps = snap.steps,
+                        storedHrTimed = snap.storedHrTimed,
+                        age = settings.profileAge,
+                        weightKg = settings.profileWeightKg,
+                        heightCm = settings.profileHeightCm,
+                        sex = settings.profileSex
+                    )
+                    val deepMin = snap.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+                    val remMin = snap.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
                     prefs.recordDailyTrend(
                         DailyTrendPoint(
                             dateIso = todayIso,
                             sleepMinutes = sleepMin,
                             readinessScore = 0,
                             rhrBpm = snap.restingHeartRateBpm ?: 0,
-                            strainScore = ((snap.steps / 100f) + (snap.calories / 25f)).toInt().coerceIn(0, 100),
-                            steps = snap.steps
+                            strainScore = ((snap.steps / 100f) + (activeCals / 25f)).toInt().coerceIn(0, 100),
+                            steps = snap.steps,
+                            calories = activeCals,
+                            deepMinutes = deepMin,
+                            remMinutes = remMin,
+                            spo2Pct = snap.spo2Percent ?: 0
                         )
                     )
                 }
@@ -135,7 +150,11 @@ class BanditSyncWorker(
                         syncSleep = settings.syncSleep,
                         syncSteps = settings.syncSteps,
                         syncCalories = settings.syncCalories,
-                        hrIntervalMinutes = 10
+                        hrIntervalMinutes = 10,
+                        profileAge = settings.profileAge,
+                        profileWeightKg = settings.profileWeightKg,
+                        profileHeightCm = settings.profileHeightCm,
+                        profileSex = settings.profileSex
                     )
                 )
                 if (syncRes.success) {
