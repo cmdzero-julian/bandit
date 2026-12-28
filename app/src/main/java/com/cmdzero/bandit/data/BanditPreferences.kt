@@ -78,6 +78,8 @@ data class BanditSettings(
     val cachedCalories: Int = 0,
     val cachedStatsDate: String = "",
     val cachedSleepCsv: String = "",
+    val cachedHrTimedCsv: String = "",
+    val cachedStepBlocksCsv: String = "",
     val cachedLastSyncTime: String = "Not synced yet",
     val lastSyncEpoch: Long = 0L,
     val syncHistoryCsv: String = "",
@@ -144,6 +146,8 @@ class BanditPreferences(private val context: Context) {
         val CACHED_CALS = intPreferencesKey("cached_cals")
         val CACHED_STATS_DATE = stringPreferencesKey("cached_stats_date")
         val CACHED_SLEEP_CSV = stringPreferencesKey("cached_sleep_csv")
+        val CACHED_HR_TIMED_CSV = stringPreferencesKey("cached_hr_timed_csv")
+        val CACHED_STEP_BLOCKS_CSV = stringPreferencesKey("cached_step_blocks_csv")
         val CACHED_LAST_SYNC = stringPreferencesKey("cached_last_sync")
         val LAST_SYNC_EPOCH = longPreferencesKey("last_sync_epoch")
         val SYNC_HISTORY_CSV = stringPreferencesKey("sync_history_csv")
@@ -205,6 +209,8 @@ class BanditPreferences(private val context: Context) {
             cachedCalories = p[Keys.CACHED_CALS] ?: 0,
             cachedStatsDate = p[Keys.CACHED_STATS_DATE] ?: "",
             cachedSleepCsv = p[Keys.CACHED_SLEEP_CSV] ?: "",
+            cachedHrTimedCsv = p[Keys.CACHED_HR_TIMED_CSV] ?: "",
+            cachedStepBlocksCsv = p[Keys.CACHED_STEP_BLOCKS_CSV] ?: "",
             cachedLastSyncTime = p[Keys.CACHED_LAST_SYNC] ?: "Not synced yet",
             lastSyncEpoch = p[Keys.LAST_SYNC_EPOCH] ?: 0L,
             syncHistoryCsv = p[Keys.SYNC_HISTORY_CSV] ?: "",
@@ -451,6 +457,18 @@ class BanditPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.CACHED_SLEEP_CSV] = encoded }
     }
 
+    suspend fun saveCachedHrTimed(timed: List<Pair<Long, Int>>) {
+        if (timed.isEmpty()) return
+        val encoded = timed.takeLast(96).joinToString(";") { (ts, bpm) -> "$ts:$bpm" }
+        context.dataStore.edit { it[Keys.CACHED_HR_TIMED_CSV] = encoded }
+    }
+
+    suspend fun saveCachedStepBlocks(blocks: List<DecodedPacket.StepBlock>) {
+        if (blocks.isEmpty()) return
+        val encoded = blocks.takeLast(288).joinToString(";") { b -> "${b.ringEpochSec}:${b.steps}" }
+        context.dataStore.edit { it[Keys.CACHED_STEP_BLOCKS_CSV] = encoded }
+    }
+
     suspend fun saveLastSyncTime(label: String, epochSec: Long = System.currentTimeMillis() / 1000L) {
         context.dataStore.edit {
             it[Keys.CACHED_LAST_SYNC] = label
@@ -528,6 +546,28 @@ class BanditPreferences(private val context: Context) {
                     }
                 }
                 if (samples.isEmpty()) null else DecodedPacket.SleepBlock(ts, samples)
+            }.sortedBy { it.ringEpochSec }
+        }
+
+        fun parseCachedHrTimed(csv: String): List<Pair<Long, Int>> {
+            if (csv.isBlank()) return emptyList()
+            return csv.split(";").mapNotNull { entry ->
+                val parts = entry.split(":")
+                if (parts.size != 2) return@mapNotNull null
+                val ts = parts[0].toLongOrNull() ?: return@mapNotNull null
+                val bpm = parts[1].toIntOrNull()?.takeIf { it in 35..220 } ?: return@mapNotNull null
+                ts to bpm
+            }.sortedBy { it.first }
+        }
+
+        fun parseCachedStepBlocks(csv: String): List<DecodedPacket.StepBlock> {
+            if (csv.isBlank()) return emptyList()
+            return csv.split(";").mapNotNull { entry ->
+                val parts = entry.split(":")
+                if (parts.size != 2) return@mapNotNull null
+                val ts = parts[0].toLongOrNull() ?: return@mapNotNull null
+                val steps = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null
+                DecodedPacket.StepBlock(ts, steps)
             }.sortedBy { it.ringEpochSec }
         }
 

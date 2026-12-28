@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditSettings
@@ -58,6 +59,7 @@ import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 enum class TodayPopout { NONE, COMPARE, SLEEP, HEART_RATE, ACTIVITY }
@@ -647,6 +649,21 @@ fun ActivityDetailPopout(
     }
     val goalPct = ((steps * 100f) / 8000f).toInt().coerceIn(0, 200)
 
+    // Aggregate 15-minute 0x10 step blocks into 24 hourly buckets for the selected date
+    val hourlySteps = remember(live.stepBlocks, selectedPoint.dateIso) {
+        val buckets = IntArray(24)
+        val zone = ZoneId.systemDefault()
+        live.stepBlocks.forEach { block ->
+            val zdt = JRingProtocol.ringLocalEpochToInstant(block.ringEpochSec, zone).atZone(zone)
+            if (zdt.toLocalDate().toString() == selectedPoint.dateIso) {
+                buckets[zdt.hour] += block.steps
+            }
+        }
+        buckets
+    }
+    val maxHourly = hourlySteps.maxOrNull() ?: 0
+    val peakHour = if (maxHourly > 0) hourlySteps.indices.maxByOrNull { hourlySteps[it] } else null
+
     BanditBottomSheetPopout(
         title = "Activity & Active Burn",
         subtitle = "$goalPct% of 8,000 daily step goal",
@@ -656,6 +673,58 @@ fun ActivityDetailPopout(
             StageStatTile("Steps", String.format("%,d", steps), distLabel, c.accentActivity, Modifier.weight(1f))
             StageStatTile("Active", "$activeCals", "kcal", c.accentVitals, Modifier.weight(1f))
             StageStatTile("Est. Total", "${bmr + activeCals}", "incl. BMR", c.accentGoogle, Modifier.weight(1f))
+        }
+
+        if (maxHourly > 0) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.bgPill)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hourly Steps (0x10)", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                    if (peakHour != null) {
+                        Text(
+                            text = "Peak %02d:00 · %,d".format(peakHour, maxHourly),
+                            fontFamily = GeistMono,
+                            fontSize = 11.sp,
+                            color = c.accentActivity
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    hourlySteps.forEachIndexed { hr, count ->
+                        val frac = if (count > 0) (count.toFloat() / maxHourly).coerceIn(0.12f, 1f) else 0.05f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(frac)
+                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                .background(
+                                    when {
+                                        count == 0 -> c.bgCard
+                                        hr == peakHour -> c.accentActivity
+                                        else -> c.accentActivity.copy(alpha = 0.58f)
+                                    }
+                                )
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("00", "06", "12", "18", "23").forEach { lbl ->
+                        Text(lbl, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                    }
+                }
+            }
         }
 
         Column(

@@ -6,7 +6,10 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.cmdzero.bandit.ble.BanditBleManager
+import com.cmdzero.bandit.ble.BanditBleHolder
+import com.cmdzero.bandit.ble.BanditBleService
+import com.cmdzero.bandit.ble.ConnectionState
+import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.DailyTrendPoint
@@ -15,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
@@ -34,17 +38,27 @@ class BanditSyncWorker(
         val hc = HealthConnectManager(applicationContext)
         if (!hc.isAvailable()) return Result.success()
 
-        val ble = BanditBleManager(applicationContext)
+        val ble = BanditBleHolder.get(applicationContext)
         return try {
-            ble.connect(address, ringName)
-            var waited = 0
-            while (waited < 15_000 && !ble.gattReady.value) {
-                delay(400)
-                waited += 400
+            if (settings.autoReconnect) {
+                BanditBleService.start(applicationContext)
+            }
+            val alreadyConnected = ble.liveData.value.connectionState == ConnectionState.CONNECTED && ble.gattReady.value
+            if (alreadyConnected) {
+                ble.pullAllData()
+                delay(7_500)
+            } else {
+                ble.connect(address, ringName)
+                var waited = 0
+                while (waited < 15_000 && !ble.gattReady.value) {
+                    delay(400)
+                    waited += 400
+                }
+                if (ble.gattReady.value) {
+                    delay(8_500)
+                }
             }
             if (ble.gattReady.value) {
-                // Allow staggered startup sequence (0x02 activity + 0x10 sleep + 0x16 HR history + battery) to stream back
-                delay(8_500)
                 val snap = ble.liveData.value
                 val prevSnapshots = BanditPreferences.parseSnapshots(settings.snapshotsCsv)
 
@@ -60,6 +74,41 @@ class BanditSyncWorker(
                 )
                 if (snap.sleepBlocks.isNotEmpty()) {
                     prefs.saveCachedSleepBlocks(snap.sleepBlocks)
+                }
+                if (snap.storedHrTimed.isNotEmpty()) {
+                    prefs.saveCachedHrTimed(snap.storedHrTimed)
+                }
+                if (snap.stepBlocks.isNotEmpty()) {
+                    prefs.saveCachedStepBlocks(snap.stepBlocks)
+                    val zone = ZoneId.systemDefault()
+                    val byDate = snap.stepBlocks.groupBy { b ->
+                        JRingProtocol.ringLocalEpochToInstant(b.ringEpochSec, zone).atZone(zone).toLocalDate().toString()
+                    }
+                    byDate.forEach { (dateIso, blocks) ->
+                        val daySteps = blocks.sumOf { it.steps }
+                        if (daySteps > 0) {
+                            val estCals = CalorieCalculator.estimateDailyActiveCalories(
+                                ringCalories = 0,
+                                steps = daySteps,
+                                storedHrTimed = emptyList(),
+                                age = settings.profileAge,
+                                weightKg = settings.profileWeightKg,
+                                heightCm = settings.profileHeightCm,
+                                sex = settings.profileSex
+                            )
+                            prefs.recordDailyTrend(
+                                DailyTrendPoint(
+                                    dateIso = dateIso,
+                                    sleepMinutes = 0,
+                                    readinessScore = 0,
+                                    rhrBpm = 0,
+                                    strainScore = ((daySteps / 8000f) * 85f).toInt().coerceIn(0, 100),
+                                    steps = daySteps,
+                                    calories = estCals
+                                )
+                            )
+                        }
+                    }
                 }
 
                 // Low battery alert
@@ -194,7 +243,10 @@ class BanditSyncWorker(
         } catch (_: Exception) {
             Result.retry()
         } finally {
-            ble.disconnect()
+            // Keep ring persistently attached when autoReconnect is enabled
+            if (!settings.autoReconnect) {
+                ble.disconnect()
+            }
         }
     }
 

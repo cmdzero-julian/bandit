@@ -72,7 +72,7 @@ object JRingProtocol {
         this[1] = if (start) 0x01 else 0x00
     }
 
-    /** 0x10: Query sleep timeline / history (triggers 0x11 packets) */
+    /** 0x10: Query sleep timeline / history (triggers 0x10 step blocks & 0x11 sleep blocks) */
     fun sleepHistoryQueryPacket(): ByteArray = emptyPacket(0x10)
 
     /** 0x16: Query stored periodic HR history */
@@ -93,7 +93,7 @@ object JRingProtocol {
      * bytes 1-2: start HH MM (00 00)
      * bytes 3-4: end HH MM (17 3b = 23:59)
      * byte 5: enable (00 off, 01 on)
-     * byte 6: cadence minutes (e.g. 15, 30, 60)
+     * byte 6: cadence minutes (e.g. 10, 15, 30, 60)
      * byte 7: mode (0x02)
      */
     fun autoHrSchedulePacket(
@@ -164,8 +164,13 @@ object JRingProtocol {
             }
             0x10 -> {
                 if (bytes.size >= 20 && buf != null) {
+                    val ringTs = buf.getInt(1).toLong() and 0xFFFFFFFFL
                     val stepSum = (5 until 20).sumOf { bytes[it].toInt() and 0xFF }
-                    DecodedPacket.Ack("15m step block ($stepSum steps)")
+                    if (ringTs > 1_577_836_800L && stepSum in 0..3000) {
+                        DecodedPacket.StepBlock(ringTs, stepSum)
+                    } else {
+                        DecodedPacket.Ack("Activity history 0x10 ($stepSum steps)")
+                    }
                 } else {
                     DecodedPacket.Ack("Activity history 0x10")
                 }
@@ -207,7 +212,7 @@ object JRingProtocol {
     }
 
     /**
-     * JRing encodes sleep timestamps as local-like Unix seconds.
+     * JRing encodes sleep and step-block timestamps as local-like Unix seconds.
      * Convert ring local epoch seconds into an Android Instant in the user's local timezone.
      */
     fun ringLocalEpochToInstant(ringEpochSec: Long, zone: ZoneId = ZoneId.systemDefault()): Instant {
@@ -233,6 +238,7 @@ sealed interface DecodedPacket {
     data class Spo2Result(val percent: Int) : DecodedPacket
     data object Spo2Complete : DecodedPacket
     data class SleepBlock(val ringEpochSec: Long, val samples: List<SleepStageSample>) : DecodedPacket
+    data class StepBlock(val ringEpochSec: Long, val steps: Int) : DecodedPacket
     data object SelfieTrigger : DecodedPacket
     data class Ack(val note: String) : DecodedPacket
     data class Unknown(val note: String) : DecodedPacket

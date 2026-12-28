@@ -17,14 +17,14 @@ import android.os.Build
 import com.cmdzero.bandit.health.SleepRemEstimator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -63,12 +63,18 @@ data class RingLiveData(
     val distanceMeters: Int = 0,
     val calories: Int = 0,
     val sleepBlocks: List<DecodedPacket.SleepBlock> = emptyList(),
+    val stepBlocks: List<DecodedPacket.StepBlock> = emptyList(),
     val measuringHr: Boolean = false,
     val measuringSpo2: Boolean = false,
     val findingRing: Boolean = false,
     val rssiDbm: Int? = null,
     val lastSyncLabel: String = "Not synced yet"
 )
+
+private sealed interface GattOp {
+    data class Write(val payload: ByteArray, val note: String) : GattOp
+    data object ReadBattery : GattOp
+}
 
 @SuppressLint("MissingPermission")
 class BanditBleManager(private val context: Context) {
@@ -92,10 +98,18 @@ class BanditBleManager(private val context: Context) {
     private var writeChar: BluetoothGattCharacteristic? = null
     private var batteryChar: BluetoothGattCharacteristic? = null
 
-    private val writeQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
-    @Volatile private var writeInFlight = false
+    // Gadgetbridge-style serialized GATT transaction queue (writes + reads never race)
+    private val opQueue = ConcurrentLinkedQueue<GattOp>()
+    @Volatile private var opInFlight = false
+    private var opWatchdogJob: Job? = null
+
     private var findJob: Job? = null
     @Volatile private var lastLiveHrMs: Long = 0L
+    private var reconnectJob: Job? = null
+    @Volatile private var consecutiveDrops: Int = 0
+    @Volatile private var userDisconnected = false
+    @Volatile private var lastTargetAddress: String? = null
+    @Volatile private var lastTargetName: String? = null
     @Volatile private var finderTargetAddress: String? = null
 
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -156,10 +170,45 @@ class BanditBleManager(private val context: Context) {
         }
     }
 
-    fun connect(address: String, displayName: String? = null) {
+    fun isGattActuallyConnected(): Boolean {
+        val g = gatt ?: return false
+        val mgr = bluetoothManager ?: return false
+        return runCatching {
+            mgr.getConnectionState(g.device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
+        }.getOrDefault(false)
+    }
+
+    fun onBluetoothOff() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        closeGattInternal()
+        _liveData.update {
+            it.copy(
+                connectionState = ConnectionState.DISCONNECTED,
+                measuringHr = false,
+                measuringSpo2 = false
+            )
+        }
+        addLog("SYS", "--", "Bluetooth adapter turned off; waiting for adapter")
+    }
+
+    fun connect(address: String, displayName: String? = null, autoConnect: Boolean = false) {
         stopScan()
-        disconnect()
-        val device = runCatching { adapter?.getRemoteDevice(address) }.getOrNull() ?: return
+        reconnectJob?.cancel()
+        reconnectJob = null
+        userDisconnected = false
+        lastTargetAddress = address
+        lastTargetName = displayName
+        closeGattInternal()
+
+        val btAdapter = adapter
+        if (btAdapter == null || !btAdapter.isEnabled) {
+            _liveData.update { it.copy(connectionState = ConnectionState.DISCONNECTED) }
+            addLog("SYS", "--", "Bluetooth disabled; deferring connect")
+            return
+        }
+
+        val device = runCatching { btAdapter.getRemoteDevice(address) }.getOrNull() ?: return
         _liveData.update {
             it.copy(
                 connectionState = ConnectionState.CONNECTING,
@@ -167,20 +216,41 @@ class BanditBleManager(private val context: Context) {
                 connectedAddress = address
             )
         }
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        gatt = device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+
+        // If direct connect hangs (> 12s), fall back to passive autoConnect so Android latches as soon as the ring advertises
+        if (!autoConnect) {
+            reconnectJob = scope.launch {
+                delay(12_000)
+                if (!userDisconnected && _liveData.value.connectionState == ConnectionState.CONNECTING) {
+                    addLog("SYS", "--", "Direct BLE timeout; switching to persistent autoConnect")
+                    connect(address, displayName, autoConnect = true)
+                }
+            }
+        }
     }
 
-    fun disconnect() {
-        findJob?.cancel()
-        findJob = null
-        finderTargetAddress = null
-        writeQueue.clear()
-        writeInFlight = false
+    private fun closeGattInternal() {
+        opWatchdogJob?.cancel()
+        opWatchdogJob = null
+        opQueue.clear()
+        opInFlight = false
         _gattReady.value = false
         writeChar = null
         batteryChar = null
         runCatching { gatt?.close() }
         gatt = null
+    }
+
+    fun disconnect() {
+        userDisconnected = true
+        consecutiveDrops = 0
+        reconnectJob?.cancel()
+        reconnectJob = null
+        findJob?.cancel()
+        findJob = null
+        finderTargetAddress = null
+        closeGattInternal()
         _liveData.update {
             it.copy(
                 connectionState = ConnectionState.DISCONNECTED,
@@ -194,18 +264,42 @@ class BanditBleManager(private val context: Context) {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                consecutiveDrops = 0
+                reconnectJob?.cancel()
+                reconnectJob = null
                 _liveData.update { it.copy(connectionState = ConnectionState.CONNECTED) }
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                _gattReady.value = false
-                writeQueue.clear()
-                writeInFlight = false
+                if (g == gatt) {
+                    closeGattInternal()
+                } else {
+                    runCatching { g.close() }
+                }
                 _liveData.update {
                     it.copy(
                         connectionState = ConnectionState.DISCONNECTED,
                         measuringHr = false,
                         measuringSpo2 = false
                     )
+                }
+                val addr = lastTargetAddress
+                if (!userDisconnected && addr != null && adapter?.isEnabled == true) {
+                    consecutiveDrops++
+                    // Back off gently on repeated status=133 / link drops (2.5s -> 5s -> 10s -> 15s cap)
+                    val backoffMs = when {
+                        consecutiveDrops <= 1 -> 2_500L
+                        consecutiveDrops == 2 -> 5_000L
+                        consecutiveDrops == 3 -> 10_000L
+                        else -> 15_000L
+                    }
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        delay(backoffMs)
+                        if (!userDisconnected && _liveData.value.connectionState == ConnectionState.DISCONNECTED) {
+                            addLog("SYS", "--", "BLE dropped (status=$status); auto-reconnecting…")
+                            connect(addr, lastTargetName, autoConnect = true)
+                        }
+                    }
                 }
             }
         }
@@ -253,6 +347,7 @@ class BanditBleManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 handleCharacteristicRead(characteristic, characteristic.value ?: ByteArray(0))
             }
+            finishCurrentOp()
         }
 
         override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
@@ -270,6 +365,7 @@ class BanditBleManager(private val context: Context) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 handleCharacteristicRead(characteristic, value)
             }
+            finishCurrentOp()
         }
 
         override fun onCharacteristicWrite(
@@ -277,8 +373,7 @@ class BanditBleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            writeInFlight = false
-            drainQueue()
+            finishCurrentOp()
         }
 
         @Deprecated("Deprecated in API 33")
@@ -322,14 +417,13 @@ class BanditBleManager(private val context: Context) {
             delay(300)
             enqueue(JRingProtocol.activityQueryPacket(), "Pull daily steps & burn")
             delay(650)
-            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline (0x10)")
+            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep & 15m step timeline (0x10)")
             delay(2800)
             enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
             delay(1200)
-            batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
+            enqueueBatteryRead()
         }
     }
-
 
     fun hydrateCachedStats(
         name: String?,
@@ -342,9 +436,17 @@ class BanditBleManager(private val context: Context) {
         distMeters: Int,
         calories: Int,
         sleepBlocks: List<DecodedPacket.SleepBlock> = emptyList(),
+        storedHrTimed: List<Pair<Long, Int>> = emptyList(),
+        stepBlocks: List<DecodedPacket.StepBlock> = emptyList(),
         isSameDay: Boolean = true
     ) {
         _liveData.update { cur ->
+            val hydratedTimed = if (cur.storedHrTimed.isEmpty() && storedHrTimed.isNotEmpty()) storedHrTimed else cur.storedHrTimed
+            val hydratedHist = if (cur.storedHrHistory.isEmpty() && hydratedTimed.isNotEmpty()) {
+                hydratedTimed.map { it.second }
+            } else {
+                cur.storedHrHistory
+            }
             cur.copy(
                 connectedName = cur.connectedName ?: name,
                 connectedAddress = cur.connectedAddress ?: address,
@@ -355,23 +457,50 @@ class BanditBleManager(private val context: Context) {
                 steps = if (isSameDay) maxOf(cur.steps, steps) else cur.steps,
                 distanceMeters = if (isSameDay) maxOf(cur.distanceMeters, distMeters) else cur.distanceMeters,
                 calories = if (isSameDay) maxOf(cur.calories, calories) else cur.calories,
-                sleepBlocks = if (cur.sleepBlocks.isEmpty() && sleepBlocks.isNotEmpty()) sleepBlocks else cur.sleepBlocks
+                sleepBlocks = if (cur.sleepBlocks.isEmpty() && sleepBlocks.isNotEmpty()) sleepBlocks else cur.sleepBlocks,
+                storedHrTimed = hydratedTimed,
+                storedHrHistory = hydratedHist,
+                stepBlocks = if (cur.stepBlocks.isEmpty() && stepBlocks.isNotEmpty()) stepBlocks else cur.stepBlocks
             )
         }
     }
 
     fun pullAllData() {
         if (_liveData.value.connectionState != ConnectionState.CONNECTED) return
+        if (!isGattActuallyConnected()) {
+            val addr = lastTargetAddress ?: _liveData.value.connectedAddress
+            addLog("SYS", "--", "Stale GATT link detected; reconnecting…")
+            if (addr != null) connect(addr, lastTargetName, autoConnect = false)
+            return
+        }
         scope.launch {
             enqueue(JRingProtocol.timeSyncPacket(), "Sync ring clock")
             delay(250)
             enqueue(JRingProtocol.activityQueryPacket(), "Pull daily activity")
             delay(600)
-            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline (0x10)")
+            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep & 15m step timeline (0x10)")
             delay(2600)
             enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
             delay(1000)
-            batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
+            enqueueBatteryRead()
+        }
+    }
+
+    /**
+     * Lightweight periodic heartbeat from BanditBleService: verifies the OS GATT link is still alive
+     * and refreshes today's steps/battery without heavy history pulls; recovers zombie links automatically.
+     */
+    fun refreshActivityIfConnected() {
+        val state = _liveData.value.connectionState
+        if (state == ConnectionState.CONNECTED) {
+            if (!isGattActuallyConnected()) {
+                val addr = lastTargetAddress ?: _liveData.value.connectedAddress
+                addLog("SYS", "--", "Heartbeat caught dead GATT link; re-attaching…")
+                if (addr != null) connect(addr, lastTargetName, autoConnect = true)
+            } else if (_gattReady.value) {
+                enqueue(JRingProtocol.activityQueryPacket(), "Keep-alive activity poll")
+                enqueueBatteryRead()
+            }
         }
     }
 
@@ -462,35 +591,79 @@ class BanditBleManager(private val context: Context) {
     }
 
     private fun enqueue(payload: ByteArray, note: String) {
-        writeQueue.add(payload to note)
+        opQueue.add(GattOp.Write(payload, note))
+        drainQueue()
+    }
+
+    private fun enqueueBatteryRead() {
+        if (batteryChar == null) return
+        opQueue.add(GattOp.ReadBattery)
+        drainQueue()
+    }
+
+    private fun finishCurrentOp() {
+        opWatchdogJob?.cancel()
+        opWatchdogJob = null
+        opInFlight = false
         drainQueue()
     }
 
     private fun drainQueue() {
-        if (writeInFlight) return
+        if (opInFlight) return
         val g = gatt ?: return
-        val ch = writeChar ?: return
-        val next = writeQueue.poll() ?: return
-        val (payload, note) = next
-        writeInFlight = true
-        addLog("TX", JRingProtocol.toHex(payload), note)
+        val next = opQueue.poll() ?: return
+        opInFlight = true
 
-        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            g.writeCharacteristic(ch, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
-                android.bluetooth.BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            ch.value = payload
-            @Suppress("DEPRECATION")
-            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            @Suppress("DEPRECATION")
-            g.writeCharacteristic(ch)
+        val ok = when (next) {
+            is GattOp.Write -> {
+                val ch = writeChar
+                if (ch == null) {
+                    false
+                } else {
+                    addLog("TX", JRingProtocol.toHex(next.payload), next.note)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeCharacteristic(ch, next.payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ch.value = next.payload
+                        @Suppress("DEPRECATION")
+                        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        @Suppress("DEPRECATION")
+                        g.writeCharacteristic(ch)
+                    }
+                }
+            }
+            is GattOp.ReadBattery -> {
+                val ch = batteryChar
+                if (ch == null) false else runCatching { g.readCharacteristic(ch) }.getOrDefault(false)
+            }
         }
+
         if (!ok) {
-            writeInFlight = false
+            opInFlight = false
             scope.launch {
                 delay(120)
                 drainQueue()
+            }
+            return
+        }
+
+        // Per-operation watchdog: never let a lost GATT callback wedge the queue forever
+        opWatchdogJob?.cancel()
+        opWatchdogJob = scope.launch {
+            delay(4_000)
+            if (opInFlight) {
+                addLog("SYS", "--", "GATT op timed out; recovering queue")
+                opInFlight = false
+                if (!isGattActuallyConnected()) {
+                    val addr = lastTargetAddress ?: _liveData.value.connectedAddress
+                    if (!userDisconnected && addr != null) {
+                        connect(addr, lastTargetName, autoConnect = true)
+                    }
+                } else {
+                    drainQueue()
+                }
             }
         }
     }
@@ -577,6 +750,14 @@ class BanditBleManager(private val context: Context) {
                 val deep = decoded.samples.count { it == SleepStageSample.DEEP }
                 val light = decoded.samples.count { it == SleepStageSample.LIGHT }
                 "Sleep 15m block (Deep ${deep}m, Light ${light}m)"
+            }
+            is DecodedPacket.StepBlock -> {
+                _liveData.update { cur ->
+                    val existing = cur.stepBlocks.associateBy { it.ringEpochSec }.toMutableMap()
+                    existing[decoded.ringEpochSec] = decoded
+                    cur.copy(stepBlocks = existing.values.sortedBy { it.ringEpochSec }.takeLast(288))
+                }
+                "Step 15m block (${decoded.steps} steps)"
             }
             is DecodedPacket.SelfieTrigger -> "Wave-to-shutter event"
             is DecodedPacket.Ack -> decoded.note

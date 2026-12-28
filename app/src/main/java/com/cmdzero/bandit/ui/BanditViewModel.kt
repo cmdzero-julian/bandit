@@ -3,8 +3,11 @@ package com.cmdzero.bandit.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cmdzero.bandit.ble.BanditBleHolder
 import com.cmdzero.bandit.ble.BanditBleManager
+import com.cmdzero.bandit.ble.BanditBleService
 import com.cmdzero.bandit.ble.ConnectionState
+import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.PacketLogEntry
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.ScannedRing
@@ -31,6 +34,7 @@ import androidx.health.connect.client.records.ExerciseSessionRecord
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 
@@ -73,7 +77,7 @@ data class SyncLogItem(
 )
 
 class BanditViewModel(app: Application) : AndroidViewModel(app) {
-    val bleManager = BanditBleManager(app)
+    val bleManager: BanditBleManager = BanditBleHolder.get(app)
     val healthConnect = HealthConnectManager(app)
     private val prefs = BanditPreferences(app)
 
@@ -115,10 +119,12 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshHealthConnectStatus()
         viewModelScope.launch {
-            // Hydrate persisted stats, sleep blocks, and sync history immediately on launch
+            // Hydrate persisted stats, sleep blocks, HR sparkline, and 15m step blocks immediately on launch
             val s = prefs.settingsFlow.first()
             val todayIso = LocalDate.now().toString()
             val cachedSleep = BanditPreferences.parseCachedSleepBlocks(s.cachedSleepCsv)
+            val cachedHrTimed = BanditPreferences.parseCachedHrTimed(s.cachedHrTimedCsv)
+            val cachedSteps = BanditPreferences.parseCachedStepBlocks(s.cachedStepBlocksCsv)
             bleManager.hydrateCachedStats(
                 name = s.displayRingName(),
                 address = s.savedRingAddress,
@@ -130,14 +136,19 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 distMeters = s.cachedDistMeters,
                 calories = s.cachedCalories,
                 sleepBlocks = cachedSleep,
+                storedHrTimed = cachedHrTimed,
+                stepBlocks = cachedSteps,
                 isSameDay = (s.cachedStatsDate == todayIso || s.cachedStatsDate.isBlank())
             )
             if (s.cachedLastSyncTime != "Not synced yet") {
                 _lastSyncTime.value = s.cachedLastSyncTime
             }
             BanditSyncWorker.schedule(getApplication(), s.syncCadence)
-            if (s.autoReconnect && s.savedRingAddress != null && liveData.value.connectionState == ConnectionState.DISCONNECTED) {
-                bleManager.connect(s.savedRingAddress, s.displayRingName())
+            if (s.autoReconnect && s.savedRingAddress != null) {
+                BanditBleService.start(getApplication())
+                if (liveData.value.connectionState == ConnectionState.DISCONNECTED) {
+                    bleManager.connect(s.savedRingAddress, s.displayRingName())
+                }
             }
         }
         viewModelScope.launch {
@@ -169,8 +180,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 val todayIso = LocalDate.now().toString()
                 val rec = computeRecovery(d, settings.value)
                 val sleepMin = d.sleepBlocks.size * 15
+                val sCur = settings.value
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
-                    val sCur = settings.value
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
                         ringCalories = d.calories,
                         steps = d.steps,
@@ -209,6 +220,42 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (d.sleepBlocks.isNotEmpty()) {
                     prefs.saveCachedSleepBlocks(d.sleepBlocks)
+                }
+                if (d.storedHrTimed.isNotEmpty()) {
+                    prefs.saveCachedHrTimed(d.storedHrTimed)
+                }
+                if (d.stepBlocks.isNotEmpty()) {
+                    prefs.saveCachedStepBlocks(d.stepBlocks)
+                    // Backfill missed/prior days from 0x10 15-minute step blocks without clobbering sleep/HR
+                    val zone = ZoneId.systemDefault()
+                    val byDate = d.stepBlocks.groupBy { b ->
+                        JRingProtocol.ringLocalEpochToInstant(b.ringEpochSec, zone).atZone(zone).toLocalDate().toString()
+                    }
+                    byDate.forEach { (dateIso, blocks) ->
+                        val daySteps = blocks.sumOf { it.steps }
+                        if (daySteps > 0) {
+                            val estCals = CalorieCalculator.estimateDailyActiveCalories(
+                                ringCalories = 0,
+                                steps = daySteps,
+                                storedHrTimed = emptyList(),
+                                age = sCur.profileAge,
+                                weightKg = sCur.profileWeightKg,
+                                heightCm = sCur.profileHeightCm,
+                                sex = sCur.profileSex
+                            )
+                            prefs.recordDailyTrend(
+                                DailyTrendPoint(
+                                    dateIso = dateIso,
+                                    sleepMinutes = 0,
+                                    readinessScore = 0,
+                                    rhrBpm = 0,
+                                    strainScore = ((daySteps / 8000f) * 85f).toInt().coerceIn(0, 100),
+                                    steps = daySteps,
+                                    calories = estCals
+                                )
+                            )
+                        }
+                    }
                 }
                 val sNow = settings.value
                 val rName = sNow.displayRingName()
@@ -325,6 +372,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun connectToRing(ring: ScannedRing) {
+        BanditBleService.start(getApplication())
         bleManager.connect(ring.address, ring.name)
         viewModelScope.launch {
             prefs.saveRing(ring.address, ring.name)
@@ -336,14 +384,18 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         val s = settings.value
         val addr = s.savedRingAddress
         if (addr != null) {
-            bleManager.connect(addr, s.savedRingName ?: "Anko Ring")
-            showToast("Reconnecting to ${s.savedRingName ?: addr}…")
+            if (s.autoReconnect) {
+                BanditBleService.start(getApplication())
+            }
+            bleManager.connect(addr, s.displayRingName())
+            showToast("Reconnecting to ${s.displayRingName()}…")
         } else {
             startScan()
         }
     }
 
     fun disconnectRing() {
+        BanditBleService.stop(getApplication())
         bleManager.disconnect()
         showToast("Ring disconnected")
     }
@@ -439,6 +491,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAutoReconnect(enabled: Boolean) {
         viewModelScope.launch { prefs.setAutoReconnect(enabled) }
+        if (enabled && settings.value.savedRingAddress != null) {
+            BanditBleService.start(getApplication())
+        } else if (!enabled) {
+            BanditBleService.stop(getApplication())
+        }
     }
 
     fun setMetricUnits(metric: Boolean) {
@@ -556,7 +613,6 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         val endSec = (startSec + durationMinutes * 60L).coerceAtMost(nowSec)
         val snaps = BanditPreferences.parseSnapshots(settings.value.snapshotsCsv)
         if (snaps.size < 2) {
-            // Fallback to live delta if only 1 snapshot exists
             return Triple(0, 0, 0)
         }
         val startSnap = snaps.minByOrNull { kotlin.math.abs(it.epochSec - startSec) } ?: snaps.first()
@@ -712,9 +768,14 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppResumed() {
         val s = settings.value
         val nowSec = Instant.now().epochSecond
-        if (s.autoReconnect && s.savedRingAddress != null && liveData.value.connectionState == ConnectionState.DISCONNECTED) {
-            bleManager.connect(s.savedRingAddress, s.displayRingName())
-        } else if (liveData.value.connectionState == ConnectionState.CONNECTED && (nowSec - lastResumePullEpoch) >= 120L) {
+        if (s.autoReconnect && s.savedRingAddress != null) {
+            BanditBleService.start(getApplication())
+            if (liveData.value.connectionState != ConnectionState.CONNECTED) {
+                bleManager.connect(s.savedRingAddress, s.displayRingName())
+                return
+            }
+        }
+        if (liveData.value.connectionState == ConnectionState.CONNECTED && (nowSec - lastResumePullEpoch) >= 120L) {
             lastResumePullEpoch = nowSec
             bleManager.pullAllData()
         }
@@ -786,6 +847,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
-        bleManager.disconnect()
+        // Keep BanditBleHolder singleton attached to the ring when UI closes;
+        // only disconnect explicitly when user taps Disconnect or disables autoReconnect.
+        if (!settings.value.autoReconnect) {
+            bleManager.disconnect()
+        }
     }
 }
