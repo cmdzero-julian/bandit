@@ -77,6 +77,9 @@ class BanditBleManager(private val context: Context) {
     private val _liveData = MutableStateFlow(RingLiveData())
     val liveData: StateFlow<RingLiveData> = _liveData.asStateFlow()
 
+    private val _gattReady = MutableStateFlow(false)
+    val gattReady: StateFlow<Boolean> = _gattReady.asStateFlow()
+
     private val _scannedDevices = MutableStateFlow<List<ScannedRing>>(emptyList())
     val scannedDevices: StateFlow<List<ScannedRing>> = _scannedDevices.asStateFlow()
 
@@ -170,6 +173,7 @@ class BanditBleManager(private val context: Context) {
         finderTargetAddress = null
         writeQueue.clear()
         writeInFlight = false
+        _gattReady.value = false
         writeChar = null
         batteryChar = null
         runCatching { gatt?.close() }
@@ -190,6 +194,7 @@ class BanditBleManager(private val context: Context) {
                 _liveData.update { it.copy(connectionState = ConnectionState.CONNECTED) }
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                _gattReady.value = false
                 writeQueue.clear()
                 writeInFlight = false
                 _liveData.update {
@@ -301,15 +306,24 @@ class BanditBleManager(private val context: Context) {
     }
 
     private fun runStartupSequence() {
-        batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
+        _gattReady.value = true
         scope.launch {
             delay(250)
             enqueue(JRingProtocol.statusPacket(), "Query ring status")
+            delay(250)
             enqueue(JRingProtocol.timeSyncPacket(), "Sync phone clock")
+            delay(250)
             enqueue(JRingProtocol.localePacket(), "Set locale en-US")
+            delay(250)
+            enqueue(JRingProtocol.autoHrSchedulePacket(enabled = true, intervalMinutes = 10), "Ensure 10m Auto HR schedule")
+            delay(300)
             enqueue(JRingProtocol.activityQueryPacket(), "Pull daily steps & burn")
-            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline")
+            delay(650)
+            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline (0x10)")
+            delay(2800)
             enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
+            delay(1200)
+            batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
         }
     }
 
@@ -323,7 +337,9 @@ class BanditBleManager(private val context: Context) {
         spo2: Int?,
         steps: Int,
         distMeters: Int,
-        calories: Int
+        calories: Int,
+        sleepBlocks: List<DecodedPacket.SleepBlock> = emptyList(),
+        isSameDay: Boolean = true
     ) {
         _liveData.update { cur ->
             cur.copy(
@@ -333,20 +349,27 @@ class BanditBleManager(private val context: Context) {
                 heartRateBpm = cur.heartRateBpm ?: hr,
                 restingHeartRateBpm = cur.restingHeartRateBpm ?: rhr,
                 spo2Percent = cur.spo2Percent ?: spo2,
-                steps = maxOf(cur.steps, steps),
-                distanceMeters = maxOf(cur.distanceMeters, distMeters),
-                calories = maxOf(cur.calories, calories)
+                steps = if (isSameDay) maxOf(cur.steps, steps) else cur.steps,
+                distanceMeters = if (isSameDay) maxOf(cur.distanceMeters, distMeters) else cur.distanceMeters,
+                calories = if (isSameDay) maxOf(cur.calories, calories) else cur.calories,
+                sleepBlocks = if (cur.sleepBlocks.isEmpty() && sleepBlocks.isNotEmpty()) sleepBlocks else cur.sleepBlocks
             )
         }
     }
 
     fun pullAllData() {
         if (_liveData.value.connectionState != ConnectionState.CONNECTED) return
-        batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
-        enqueue(JRingProtocol.timeSyncPacket(), "Sync ring clock")
-        enqueue(JRingProtocol.activityQueryPacket(), "Pull daily activity")
-        enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline")
+        scope.launch {
+            enqueue(JRingProtocol.timeSyncPacket(), "Sync ring clock")
+            delay(250)
+            enqueue(JRingProtocol.activityQueryPacket(), "Pull daily activity")
+            delay(600)
+            enqueue(JRingProtocol.sleepHistoryQueryPacket(), "Pull sleep timeline (0x10)")
+            delay(2600)
             enqueue(JRingProtocol.hrHistoryQueryPacket(), "Pull stored HR history (0x16)")
+            delay(1000)
+            batteryChar?.let { ch -> runCatching { gatt?.readCharacteristic(ch) } }
+        }
     }
 
     fun syncClock() {

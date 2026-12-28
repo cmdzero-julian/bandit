@@ -11,6 +11,7 @@ import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
@@ -52,7 +53,8 @@ class HealthConnectManager(private val context: Context) {
         HealthPermission.getWritePermission(StepsRecord::class),
         HealthPermission.getWritePermission(DistanceRecord::class),
         HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
-        HealthPermission.getWritePermission(ExerciseSessionRecord::class)
+        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
+        HealthPermission.getWritePermission(StepsCadenceRecord::class)
     )
 
     fun isAvailable(): Boolean {
@@ -313,10 +315,24 @@ class HealthConnectManager(private val context: Context) {
             )
         }
 
+        val durationMin = ((safeEnd.epochSecond - startTime.epochSecond).coerceAtLeast(60L)) / 60.0
+        val avgCadenceSpm = if (deltaSteps > 0) (deltaSteps / durationMin).coerceIn(30.0, 240.0) else 0.0
+        if (avgCadenceSpm > 0.0 && granted.contains(HealthPermission.getWritePermission(StepsCadenceRecord::class))) {
+            val midTime = startTime.plusSeconds(((safeEnd.epochSecond - startTime.epochSecond) / 2L).coerceAtLeast(1L))
+            records += StepsCadenceRecord(
+                startTime = startTime,
+                startZoneOffset = startOffset,
+                endTime = safeEnd,
+                endZoneOffset = endOffset,
+                samples = listOf(StepsCadenceRecord.Sample(time = midTime, rate = avgCadenceSpm)),
+                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-cadence")
+            )
+        }
+
         return runCatching {
             client.insertRecords(records)
             val summaryParts = mutableListOf(sportTitle)
-            if (deltaSteps > 0) summaryParts += "$deltaSteps steps"
+            if (deltaSteps > 0) summaryParts += "$deltaSteps steps (${avgCadenceSpm.toInt()} spm)"
             if (deltaDistanceMeters > 0) summaryParts += String.format("%.2f km", deltaDistanceMeters / 1000f)
             if (deltaCalories > 0) summaryParts += "$deltaCalories kcal"
             HealthSyncResult(

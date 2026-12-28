@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -90,8 +91,11 @@ fun BanditApp(
     hasBlePermissions: Boolean,
     onRequestBlePermissions: () -> Unit,
     onRequestHealthPermissions: () -> Unit,
+    isBatteryUnrestricted: Boolean,
+    onRequestBatteryUnrestricted: () -> Unit,
     onOpenGoogleFit: () -> Unit,
-    onShareJson: (String) -> Unit
+    onShareJson: (String) -> Unit,
+    onShareCsv: (String) -> Unit
 ) {
     val c = LocalBanditColors.current
     val live by viewModel.liveData.collectAsState()
@@ -109,8 +113,15 @@ fun BanditApp(
     val toast by viewModel.toastMessage.collectAsState()
 
     var currentTab by remember { mutableStateOf(BanditTab.TODAY) }
-    val todayLabel = remember {
-        LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, d MMM")) + " · Today"
+    var currentDate by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentDate = LocalDate.now()
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
+    val todayLabel = remember(currentDate) {
+        currentDate.format(DateTimeFormatter.ofPattern("EEE, d MMM")) + " · Today"
     }
 
     Box(
@@ -280,7 +291,8 @@ fun BanditApp(
                                 onCadenceChange = { viewModel.setSyncCadence(it) },
                                 onToggleMetric = { key, on -> viewModel.setSyncToggle(key, on) },
                                 onOpenGoogleFit = onOpenGoogleFit,
-                                onExportJson = { onShareJson(viewModel.buildExportJson()) }
+                                onExportJson = { onShareJson(viewModel.buildExportJson()) },
+                                onExportCsv = { onShareCsv(viewModel.buildExportCsv()) }
                             )
 
                             BanditTab.RING -> RingSettingsScreen(
@@ -300,6 +312,11 @@ fun BanditApp(
                                 onSelfieChange = { viewModel.setSelfieGesture(it) },
                                 onAutoReconnectChange = { viewModel.setAutoReconnect(it) },
                                 onUnitsChange = { viewModel.setMetricUnits(it) },
+                                isBatteryUnrestricted = isBatteryUnrestricted,
+                                onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                                onRenameRing = { viewModel.setCustomRingName(it) },
+                                onToggleAlert = { key, on -> viewModel.setAlertToggle(key, on) },
+                                onChangeHrThresholds = { hi, lo -> viewModel.setHrThresholds(hi, lo) },
                                 onToast = { viewModel.showToast(it) }
                             )
                         }
@@ -500,6 +517,11 @@ private fun TodayScreen(
                 trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
                 live = live,
                 recovery = recovery
+            )
+            HrZonesAndSleepDebtCard(
+                live = live,
+                settings = settings,
+                trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
             )
         }
     }
@@ -1297,7 +1319,7 @@ private fun SevenDayTrendsCard(
     var selected by remember { mutableStateOf(TrendMetric.READINESS) }
 
     // Ensure today appears immediately even before the second day accumulates
-    val todayIso = remember { LocalDate.now().toString() }
+    val todayIso = LocalDate.now().toString()
     val displayPoints = remember(trends, live.steps, live.sleepBlocks.size, recovery.readinessScore, recovery.rhrBpm) {
         val map = trends.associateBy { it.dateIso }.toMutableMap()
         val prevToday = map[todayIso]
@@ -1471,7 +1493,8 @@ private fun GoogleSyncScreen(
     onCadenceChange: (String) -> Unit,
     onToggleMetric: (String, Boolean) -> Unit,
     onOpenGoogleFit: () -> Unit,
-    onExportJson: () -> Unit
+    onExportJson: () -> Unit,
+    onExportCsv: () -> Unit
 ) {
     val c = LocalBanditColors.current
     val cadences = listOf("15m", "30m", "1h", "Manual")
@@ -1589,8 +1612,18 @@ private fun GoogleSyncScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.bgPill)
+                                .clickable(onClick = onExportCsv)
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("CSV", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.bgPill)
                                 .clickable(onClick = onExportJson)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text("JSON", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
@@ -1680,6 +1713,11 @@ private fun RingSettingsScreen(
     onSelfieChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
     onUnitsChange: (Boolean) -> Unit,
+    isBatteryUnrestricted: Boolean,
+    onRequestBatteryUnrestricted: () -> Unit,
+    onRenameRing: (String) -> Unit,
+    onToggleAlert: (String, Boolean) -> Unit,
+    onChangeHrThresholds: (Int, Int) -> Unit,
     onToast: (String) -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -1725,7 +1763,7 @@ private fun RingSettingsScreen(
 
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = live.connectedName ?: settings.savedRingName ?: "Anko Smart Ring",
+                                text = settings.displayRingName(),
                                 fontFamily = GeistSans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 16.sp,
@@ -2039,6 +2077,155 @@ private fun RingSettingsScreen(
                             }
                         }
                     }
+                    HorizontalDivider(color = c.borderSubtle)
+                    // Custom Ring Nickname editor
+                    var nicknameDraft by remember(settings.customRingName, settings.savedRingName) {
+                        mutableStateOf(settings.customRingName ?: settings.savedRingName ?: "")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Ring Nickname", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = c.textPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.bgPill)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                BasicTextField(
+                                    value = nicknameDraft,
+                                    onValueChange = { if (it.length <= 28) nicknameDraft = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(fontFamily = GeistSans, fontSize = 13.sp, color = c.textPrimary),
+                                    cursorBrush = SolidColor(c.accentGoogle),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.textPrimary)
+                                .clickable { onRenameRing(nicknameDraft) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp)
+                        ) {
+                            Text("Save", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.bgCanvas)
+                        }
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    // Background Battery Optimization status
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Background Sync Power", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = c.textPrimary)
+                            Text(
+                                text = if (isBatteryUnrestricted) "Unrestricted · reliable overnight sync" else "Restricted · One UI may pause overnight sync",
+                                fontFamily = GeistSans,
+                                fontSize = 12.sp,
+                                color = if (isBatteryUnrestricted) c.accentVitals else c.accentActivity
+                            )
+                        }
+                        if (!isBatteryUnrestricted) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.textPrimary)
+                                    .clickable(onClick = onRequestBatteryUnrestricted)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text("Allow", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.bgCanvas)
+                            }
+                        } else {
+                            Text("OK", fontFamily = GeistMono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.accentVitals)
+                        }
+                    }
+                }
+            }
+
+            // Smart Notifications & Vitals Alerts
+            BevelCard {
+                Column {
+                    Text("Smart Alerts", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    ToggleRow("High Heart Rate Alert", "Ping at ≥ ${settings.highHrThreshold} bpm outside workouts", settings.highHrAlertEnabled) {
+                        onToggleAlert("high_hr", it)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("High threshold", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.bgPill)
+                                .clickable { onChangeHrThresholds(settings.highHrThreshold - 5, settings.lowHrThreshold) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) { Text("−5", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary) }
+                        Text("${settings.highHrThreshold}", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.bgPill)
+                                .clickable { onChangeHrThresholds(settings.highHrThreshold + 5, settings.lowHrThreshold) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) { Text("+5", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary) }
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    ToggleRow("Low Heart Rate Alert", "Ping at ≤ ${settings.lowHrThreshold} bpm", settings.lowHrAlertEnabled) {
+                        onToggleAlert("low_hr", it)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Low threshold", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.bgPill)
+                                .clickable { onChangeHrThresholds(settings.highHrThreshold, settings.lowHrThreshold - 2) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) { Text("−2", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary) }
+                        Text("${settings.lowHrThreshold}", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.bgPill)
+                                .clickable { onChangeHrThresholds(settings.highHrThreshold, settings.lowHrThreshold + 2) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) { Text("+2", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary) }
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    ToggleRow("Morning Sleep Brief", "Daily summary once overnight sleep syncs", settings.morningBriefEnabled) {
+                        onToggleAlert("morning_brief", it)
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    ToggleRow("Auto-Workout Nudge", "Prompt to Log Past after big step bursts", settings.autoWorkoutNudgeEnabled) {
+                        onToggleAlert("workout_nudge", it)
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    ToggleRow("Missed-Sync Watchdog", "Nudge if ring hasn't synced in 6+ hours", settings.missedSyncAlertEnabled) {
+                        onToggleAlert("missed_sync", it)
+                    }
                 }
             }
 
@@ -2160,5 +2347,111 @@ private fun ToggleRow(
                 uncheckedBorderColor = c.borderSubtle
             )
         )
+    }
+}
+
+
+@Composable
+private fun HrZonesAndSleepDebtCard(
+    live: RingLiveData,
+    settings: BanditSettings,
+    trends: List<DailyTrendPoint>
+) {
+    val c = LocalBanditColors.current
+    val maxHr = settings.maxHrBpm.coerceIn(150, 220)
+    val pool = live.storedHrHistory.ifEmpty { live.hrHistory }.filter { it in 35..220 }
+    val z1 = pool.count { it < (maxHr * 0.60f) }
+    val z2 = pool.count { it >= (maxHr * 0.60f) && it < (maxHr * 0.70f) }
+    val z3 = pool.count { it >= (maxHr * 0.70f) && it < (maxHr * 0.80f) }
+    val z4 = pool.count { it >= (maxHr * 0.80f) && it < (maxHr * 0.90f) }
+    val z5 = pool.count { it >= (maxHr * 0.90f) }
+    val totalPts = pool.size.coerceAtLeast(1)
+
+    val goalMin = settings.sleepGoalMinutes.coerceIn(300, 600)
+    val recentSleep = trends.takeLast(7).map { it.sleepMinutes }.filter { it > 0 }
+    val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else (live.sleepBlocks.size * 15)
+    val debtMin = if (recentSleep.isNotEmpty()) {
+        recentSleep.sumOf { (goalMin - it).coerceAtLeast(0) }
+    } else if (live.sleepBlocks.isNotEmpty()) {
+        (goalMin - live.sleepBlocks.size * 15).coerceAtLeast(0)
+    } else 0
+
+    BevelCard(contentPadding = PaddingValues(15.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("HR Zones & Sleep Debt", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.textPrimary)
+                Text(
+                    text = if (pool.isNotEmpty()) "${pool.size} HR pts" else "Waiting for HR",
+                    fontFamily = GeistMono,
+                    fontSize = 10.sp,
+                    color = c.textTertiary
+                )
+            }
+
+            // 5-Zone stacked bar
+            val zones = listOf(
+                Triple("Z1", z1, Color(0xFF64748B)),
+                Triple("Z2", z2, c.accentGoogle),
+                Triple("Z3", z3, c.accentVitals),
+                Triple("Z4", z4, c.accentActivity),
+                Triple("Z5", z5, Color(0xFFFF453A))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(c.bgPill),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (pool.isEmpty()) {
+                    Box(Modifier.fillMaxSize().background(c.bgPill))
+                } else {
+                    zones.forEach { (_, count, col) ->
+                        if (count > 0) {
+                            Box(
+                                Modifier
+                                    .weight(count.toFloat() / totalPts)
+                                    .fillMaxSize()
+                                    .background(col)
+                            )
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                zones.forEach { (lbl, count, col) ->
+                    val mins = count * 10
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(lbl, fontFamily = GeistMono, fontSize = 10.sp, color = col)
+                        Text("${mins}m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = c.borderSubtle)
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("Sleep Consistency", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                    Text(
+                        text = if (avgSleepMin > 0) "Avg ${avgSleepMin / 60}h ${avgSleepMin % 60}m · Target ${goalMin / 60}h ${goalMin % 60}m" else "Target ${goalMin / 60}h ${goalMin % 60}m",
+                        fontFamily = GeistMono,
+                        fontSize = 10.sp,
+                        color = c.textTertiary
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (avgSleepMin > 0) "${debtMin / 60}h ${debtMin % 60}m" else "—",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = if (debtMin > 120) c.accentActivity else c.accentSleep
+                    )
+                    Text("7d sleep debt", fontFamily = GeistSans, fontSize = 10.sp, color = c.textTertiary)
+                }
+            }
+        }
     }
 }

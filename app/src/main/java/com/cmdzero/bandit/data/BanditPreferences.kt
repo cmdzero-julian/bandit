@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.cmdzero.bandit.ble.DecodedPacket
+import com.cmdzero.bandit.ble.SleepStageSample
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -29,9 +31,16 @@ data class ActivitySnapshot(
     val heartRateBpm: Int?
 )
 
+data class PersistedSyncEntry(
+    val time: String,
+    val records: Int,
+    val detail: String
+)
+
 data class BanditSettings(
     val savedRingAddress: String? = null,
     val savedRingName: String? = null,
+    val customRingName: String? = null,
     val darkMode: Boolean = true,
     val themeMode: String = "system",
     val autoHrIntervalMinutes: Int = 10,
@@ -63,14 +72,37 @@ data class BanditSettings(
     val cachedSteps: Int = 0,
     val cachedDistMeters: Int = 0,
     val cachedCalories: Int = 0,
+    val cachedStatsDate: String = "",
+    val cachedSleepCsv: String = "",
     val cachedLastSyncTime: String = "Not synced yet",
-    val lowBatteryNotified: Boolean = false
-)
+    val lastSyncEpoch: Long = 0L,
+    val syncHistoryCsv: String = "",
+    val lowBatteryNotified: Boolean = false,
+    val highHrAlertEnabled: Boolean = true,
+    val highHrThreshold: Int = 120,
+    val lowHrAlertEnabled: Boolean = true,
+    val lowHrThreshold: Int = 45,
+    val morningBriefEnabled: Boolean = true,
+    val lastMorningBriefDate: String = "",
+    val missedSyncAlertEnabled: Boolean = true,
+    val lastMissedSyncAlertDate: String = "",
+    val autoWorkoutNudgeEnabled: Boolean = true,
+    val lastWorkoutNudgeEpoch: Long = 0L,
+    val lastHrAlertEpoch: Long = 0L,
+    val maxHrBpm: Int = 190,
+    val sleepGoalMinutes: Int = 450
+) {
+    fun displayRingName(): String =
+        customRingName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: savedRingName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Anko Ring"
+}
 
 class BanditPreferences(private val context: Context) {
     private object Keys {
         val RING_ADDRESS = stringPreferencesKey("ring_address")
         val RING_NAME = stringPreferencesKey("ring_name")
+        val CUSTOM_RING_NAME = stringPreferencesKey("custom_ring_name")
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUTO_HR_MIN = intPreferencesKey("auto_hr_min")
@@ -102,14 +134,32 @@ class BanditPreferences(private val context: Context) {
         val CACHED_STEPS = intPreferencesKey("cached_steps")
         val CACHED_DIST = intPreferencesKey("cached_dist")
         val CACHED_CALS = intPreferencesKey("cached_cals")
+        val CACHED_STATS_DATE = stringPreferencesKey("cached_stats_date")
+        val CACHED_SLEEP_CSV = stringPreferencesKey("cached_sleep_csv")
         val CACHED_LAST_SYNC = stringPreferencesKey("cached_last_sync")
+        val LAST_SYNC_EPOCH = longPreferencesKey("last_sync_epoch")
+        val SYNC_HISTORY_CSV = stringPreferencesKey("sync_history_csv")
         val LOW_BATTERY_NOTIFIED = booleanPreferencesKey("low_battery_notified")
+        val HIGH_HR_ALERT_ON = booleanPreferencesKey("high_hr_alert_on")
+        val HIGH_HR_THRESHOLD = intPreferencesKey("high_hr_threshold")
+        val LOW_HR_ALERT_ON = booleanPreferencesKey("low_hr_alert_on")
+        val LOW_HR_THRESHOLD = intPreferencesKey("low_hr_threshold")
+        val MORNING_BRIEF_ON = booleanPreferencesKey("morning_brief_on")
+        val LAST_MORNING_BRIEF_DATE = stringPreferencesKey("last_morning_brief_date")
+        val MISSED_SYNC_ALERT_ON = booleanPreferencesKey("missed_sync_alert_on")
+        val LAST_MISSED_SYNC_DATE = stringPreferencesKey("last_missed_sync_date")
+        val AUTO_WORKOUT_NUDGE_ON = booleanPreferencesKey("auto_workout_nudge_on")
+        val LAST_WORKOUT_NUDGE_EPOCH = longPreferencesKey("last_workout_nudge_epoch")
+        val LAST_HR_ALERT_EPOCH = longPreferencesKey("last_hr_alert_epoch")
+        val MAX_HR_BPM = intPreferencesKey("max_hr_bpm")
+        val SLEEP_GOAL_MIN = intPreferencesKey("sleep_goal_min")
     }
 
     val settingsFlow: Flow<BanditSettings> = context.dataStore.data.map { p ->
         BanditSettings(
             savedRingAddress = p[Keys.RING_ADDRESS],
             savedRingName = p[Keys.RING_NAME],
+            customRingName = p[Keys.CUSTOM_RING_NAME],
             darkMode = p[Keys.DARK_MODE] ?: true,
             themeMode = p[Keys.THEME_MODE] ?: "system",
             autoHrIntervalMinutes = 10,
@@ -141,8 +191,25 @@ class BanditPreferences(private val context: Context) {
             cachedSteps = p[Keys.CACHED_STEPS] ?: 0,
             cachedDistMeters = p[Keys.CACHED_DIST] ?: 0,
             cachedCalories = p[Keys.CACHED_CALS] ?: 0,
+            cachedStatsDate = p[Keys.CACHED_STATS_DATE] ?: "",
+            cachedSleepCsv = p[Keys.CACHED_SLEEP_CSV] ?: "",
             cachedLastSyncTime = p[Keys.CACHED_LAST_SYNC] ?: "Not synced yet",
-            lowBatteryNotified = p[Keys.LOW_BATTERY_NOTIFIED] ?: false
+            lastSyncEpoch = p[Keys.LAST_SYNC_EPOCH] ?: 0L,
+            syncHistoryCsv = p[Keys.SYNC_HISTORY_CSV] ?: "",
+            lowBatteryNotified = p[Keys.LOW_BATTERY_NOTIFIED] ?: false,
+            highHrAlertEnabled = p[Keys.HIGH_HR_ALERT_ON] ?: true,
+            highHrThreshold = p[Keys.HIGH_HR_THRESHOLD] ?: 120,
+            lowHrAlertEnabled = p[Keys.LOW_HR_ALERT_ON] ?: true,
+            lowHrThreshold = p[Keys.LOW_HR_THRESHOLD] ?: 45,
+            morningBriefEnabled = p[Keys.MORNING_BRIEF_ON] ?: true,
+            lastMorningBriefDate = p[Keys.LAST_MORNING_BRIEF_DATE] ?: "",
+            missedSyncAlertEnabled = p[Keys.MISSED_SYNC_ALERT_ON] ?: true,
+            lastMissedSyncAlertDate = p[Keys.LAST_MISSED_SYNC_DATE] ?: "",
+            autoWorkoutNudgeEnabled = p[Keys.AUTO_WORKOUT_NUDGE_ON] ?: true,
+            lastWorkoutNudgeEpoch = p[Keys.LAST_WORKOUT_NUDGE_EPOCH] ?: 0L,
+            lastHrAlertEpoch = p[Keys.LAST_HR_ALERT_EPOCH] ?: 0L,
+            maxHrBpm = p[Keys.MAX_HR_BPM] ?: 190,
+            sleepGoalMinutes = p[Keys.SLEEP_GOAL_MIN] ?: 450
         )
     }
 
@@ -150,6 +217,14 @@ class BanditPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.RING_ADDRESS] = address
             it[Keys.RING_NAME] = name
+        }
+    }
+
+    suspend fun setCustomRingName(name: String) {
+        context.dataStore.edit {
+            val cleaned = name.trim()
+            if (cleaned.isEmpty()) it.remove(Keys.CUSTOM_RING_NAME)
+            else it[Keys.CUSTOM_RING_NAME] = cleaned.take(28)
         }
     }
 
@@ -188,6 +263,41 @@ class BanditPreferences(private val context: Context) {
                 "calories" -> it[Keys.SYNC_CALORIES] = enabled
             }
         }
+    }
+
+    suspend fun setAlertToggle(key: String, enabled: Boolean) {
+        context.dataStore.edit {
+            when (key) {
+                "high_hr" -> it[Keys.HIGH_HR_ALERT_ON] = enabled
+                "low_hr" -> it[Keys.LOW_HR_ALERT_ON] = enabled
+                "morning_brief" -> it[Keys.MORNING_BRIEF_ON] = enabled
+                "missed_sync" -> it[Keys.MISSED_SYNC_ALERT_ON] = enabled
+                "workout_nudge" -> it[Keys.AUTO_WORKOUT_NUDGE_ON] = enabled
+            }
+        }
+    }
+
+    suspend fun setHrThresholds(highBpm: Int, lowBpm: Int) {
+        context.dataStore.edit {
+            it[Keys.HIGH_HR_THRESHOLD] = highBpm.coerceIn(95, 190)
+            it[Keys.LOW_HR_THRESHOLD] = lowBpm.coerceIn(35, 65)
+        }
+    }
+
+    suspend fun setLastHrAlertEpoch(epochSec: Long) {
+        context.dataStore.edit { it[Keys.LAST_HR_ALERT_EPOCH] = epochSec }
+    }
+
+    suspend fun setLastMorningBriefDate(dateIso: String) {
+        context.dataStore.edit { it[Keys.LAST_MORNING_BRIEF_DATE] = dateIso }
+    }
+
+    suspend fun setLastMissedSyncAlertDate(dateIso: String) {
+        context.dataStore.edit { it[Keys.LAST_MISSED_SYNC_DATE] = dateIso }
+    }
+
+    suspend fun setLastWorkoutNudgeEpoch(epochSec: Long) {
+        context.dataStore.edit { it[Keys.LAST_WORKOUT_NUDGE_EPOCH] = epochSec }
     }
 
     suspend fun startWorkout(sport: String, startEpoch: Long, steps: Int, distMeters: Int, cals: Int) {
@@ -235,12 +345,11 @@ class BanditPreferences(private val context: Context) {
     ) {
         if (steps <= 0 && distanceMeters <= 0 && heartRateBpm == null) return
         context.dataStore.edit { p ->
-            val cutoff = epochSec - 6 * 3600L // retain 6h so the full 4h window always has clean boundary anchors
+            val cutoff = epochSec - 6 * 3600L
             val existing = parseSnapshots(p[Keys.SNAPSHOTS_CSV] ?: "")
                 .filter { it.epochSec >= cutoff }
                 .toMutableList()
             val last = existing.lastOrNull()
-            // Avoid spamming duplicates within 2 minutes unless HR changed
             if (last != null && (epochSec - last.epochSec) < 120L) {
                 existing[existing.lastIndex] = ActivitySnapshot(epochSec, steps, distanceMeters, calories, heartRateBpm ?: last.heartRateBpm)
             } else {
@@ -251,7 +360,6 @@ class BanditPreferences(private val context: Context) {
             }
         }
     }
-
 
     suspend fun recordDailyTrend(point: DailyTrendPoint) {
         context.dataStore.edit { p ->
@@ -274,7 +382,6 @@ class BanditPreferences(private val context: Context) {
         }
     }
 
-
     suspend fun saveCachedStats(
         battery: Int?,
         hr: Int?,
@@ -282,7 +389,8 @@ class BanditPreferences(private val context: Context) {
         spo2: Int?,
         steps: Int,
         distMeters: Int,
-        calories: Int
+        calories: Int,
+        dateIso: String = ""
     ) {
         context.dataStore.edit {
             if (battery != null) it[Keys.CACHED_BATTERY] = battery
@@ -292,11 +400,41 @@ class BanditPreferences(private val context: Context) {
             if (steps > 0) it[Keys.CACHED_STEPS] = steps
             if (distMeters > 0) it[Keys.CACHED_DIST] = distMeters
             if (calories > 0) it[Keys.CACHED_CALS] = calories
+            if (dateIso.isNotBlank()) it[Keys.CACHED_STATS_DATE] = dateIso
         }
     }
 
-    suspend fun saveLastSyncTime(label: String) {
-        context.dataStore.edit { it[Keys.CACHED_LAST_SYNC] = label }
+    suspend fun saveCachedSleepBlocks(blocks: List<DecodedPacket.SleepBlock>) {
+        if (blocks.isEmpty()) return
+        val encoded = blocks.takeLast(64).joinToString(";") { b ->
+            val codeStr = b.samples.joinToString("") { s ->
+                when (s) {
+                    SleepStageSample.DEEP -> "D"
+                    SleepStageSample.LIGHT -> "L"
+                    SleepStageSample.AWAKE -> "A"
+                }
+            }
+            "${b.ringEpochSec}:$codeStr"
+        }
+        context.dataStore.edit { it[Keys.CACHED_SLEEP_CSV] = encoded }
+    }
+
+    suspend fun saveLastSyncTime(label: String, epochSec: Long = System.currentTimeMillis() / 1000L) {
+        context.dataStore.edit {
+            it[Keys.CACHED_LAST_SYNC] = label
+            it[Keys.LAST_SYNC_EPOCH] = epochSec
+        }
+    }
+
+    suspend fun appendSyncHistory(time: String, records: Int, detail: String) {
+        val safeDetail = detail.replace("|", "/").replace("
+", " ")
+        context.dataStore.edit { p ->
+            val cur = parseSyncHistory(p[Keys.SYNC_HISTORY_CSV] ?: "")
+            val updated = (listOf(PersistedSyncEntry(time, records, safeDetail)) + cur).take(10)
+            p[Keys.SYNC_HISTORY_CSV] = updated.joinToString("
+") { "${it.time}|${it.records}|${it.detail}" }
+        }
     }
 
     suspend fun setLowBatteryNotified(notified: Boolean) {
@@ -339,6 +477,34 @@ class BanditPreferences(private val context: Context) {
                 val stp = parts[5].toIntOrNull() ?: return@mapNotNull null
                 DailyTrendPoint(date, sl, rd, rhr, stn, stp)
             }.sortedBy { it.dateIso }
+        }
+
+        fun parseCachedSleepBlocks(csv: String): List<DecodedPacket.SleepBlock> {
+            if (csv.isBlank()) return emptyList()
+            return csv.split(";").mapNotNull { entry ->
+                val parts = entry.split(":")
+                if (parts.size != 2) return@mapNotNull null
+                val ts = parts[0].toLongOrNull() ?: return@mapNotNull null
+                val samples = parts[1].map { ch ->
+                    when (ch) {
+                        'D' -> SleepStageSample.DEEP
+                        'L' -> SleepStageSample.LIGHT
+                        else -> SleepStageSample.AWAKE
+                    }
+                }
+                if (samples.isEmpty()) null else DecodedPacket.SleepBlock(ts, samples)
+            }.sortedBy { it.ringEpochSec }
+        }
+
+        fun parseSyncHistory(csv: String): List<PersistedSyncEntry> {
+            if (csv.isBlank()) return emptyList()
+            return csv.split("
+").mapNotNull { line ->
+                val parts = line.split("|", limit = 3)
+                if (parts.size < 3) return@mapNotNull null
+                val recs = parts[1].toIntOrNull() ?: return@mapNotNull null
+                PersistedSyncEntry(parts[0], recs, parts[2])
+            }
         }
     }
 }

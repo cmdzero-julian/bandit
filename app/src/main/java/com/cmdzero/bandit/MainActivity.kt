@@ -3,8 +3,11 @@ package com.cmdzero.bandit
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +29,7 @@ import com.cmdzero.bandit.ui.theme.BanditTheme
 class MainActivity : ComponentActivity() {
     private val viewModel: BanditViewModel by viewModels()
     private var hasBlePermissions by mutableStateOf(false)
+    private var isBatteryUnrestricted by mutableStateOf(true)
 
     private val requiredBlePermissions: Array<String>
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -58,6 +62,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hasBlePermissions = checkBlePermissions()
+        isBatteryUnrestricted = checkBatteryUnrestricted()
 
         setContent {
             val settings by viewModel.settings.collectAsState()
@@ -92,13 +97,34 @@ class MainActivity : ComponentActivity() {
                             viewModel.showToast("Google Fit app not installed")
                         }
                     },
+                    isBatteryUnrestricted = isBatteryUnrestricted,
+                    onRequestBatteryUnrestricted = {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                            startActivity(intent)
+                        }.onFailure {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        }
+                    },
                     onShareJson = { json ->
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "application/json"
-                            putExtra(Intent.EXTRA_SUBJECT, "Bandit Ring Export")
+                            putExtra(Intent.EXTRA_SUBJECT, "Bandit Ring Export (JSON)")
                             putExtra(Intent.EXTRA_TEXT, json)
                         }
-                        startActivity(Intent.createChooser(intent, "Export Bandit Health Data"))
+                        startActivity(Intent.createChooser(intent, "Export Bandit Health Data (JSON)"))
+                    },
+                    onShareCsv = { csv ->
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/csv"
+                            putExtra(Intent.EXTRA_SUBJECT, "Bandit History Export (CSV)")
+                            putExtra(Intent.EXTRA_TEXT, csv)
+                        }
+                        startActivity(Intent.createChooser(intent, "Export Bandit History (CSV)"))
                     }
                 )
             }
@@ -108,7 +134,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasBlePermissions = checkBlePermissions()
+        isBatteryUnrestricted = checkBatteryUnrestricted()
         viewModel.refreshHealthConnectStatus()
+        viewModel.onAppResumed()
+    }
+
+    private fun checkBatteryUnrestricted(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
     private fun checkBlePermissions(): Boolean {

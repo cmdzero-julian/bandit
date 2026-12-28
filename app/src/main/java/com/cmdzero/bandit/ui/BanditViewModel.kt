@@ -111,10 +111,12 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshHealthConnectStatus()
         viewModelScope.launch {
-            // Hydrate persisted stats immediately so closing/reopening never wipes the dashboard
+            // Hydrate persisted stats, sleep blocks, and sync history immediately on launch
             val s = prefs.settingsFlow.first()
+            val todayIso = LocalDate.now().toString()
+            val cachedSleep = BanditPreferences.parseCachedSleepBlocks(s.cachedSleepCsv)
             bleManager.hydrateCachedStats(
-                name = s.savedRingName,
+                name = s.displayRingName(),
                 address = s.savedRingAddress,
                 battery = s.cachedBattery,
                 hr = s.cachedHr,
@@ -122,14 +124,27 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 spo2 = s.cachedSpo2,
                 steps = s.cachedSteps,
                 distMeters = s.cachedDistMeters,
-                calories = s.cachedCalories
+                calories = s.cachedCalories,
+                sleepBlocks = cachedSleep,
+                isSameDay = (s.cachedStatsDate == todayIso || s.cachedStatsDate.isBlank())
             )
             if (s.cachedLastSyncTime != "Not synced yet") {
                 _lastSyncTime.value = s.cachedLastSyncTime
             }
             BanditSyncWorker.schedule(getApplication(), s.syncCadence)
             if (s.autoReconnect && s.savedRingAddress != null && liveData.value.connectionState == ConnectionState.DISCONNECTED) {
-                bleManager.connect(s.savedRingAddress, s.savedRingName ?: "Anko Ring")
+                bleManager.connect(s.savedRingAddress, s.displayRingName())
+            }
+        }
+        viewModelScope.launch {
+            prefs.settingsFlow.collect { s ->
+                if (s.cachedLastSyncTime != "Not synced yet") {
+                    _lastSyncTime.value = s.cachedLastSyncTime
+                }
+                val persisted = BanditPreferences.parseSyncHistory(s.syncHistoryCsv)
+                if (persisted.isNotEmpty()) {
+                    _syncHistory.value = persisted.map { SyncLogItem(it.time, it.records, it.detail) }
+                }
             }
         }
         viewModelScope.launch {
@@ -169,14 +184,31 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     spo2 = d.spo2Percent,
                     steps = d.steps,
                     distMeters = d.distanceMeters,
-                    calories = d.calories
+                    calories = d.calories,
+                    dateIso = todayIso
                 )
+                if (d.sleepBlocks.isNotEmpty()) {
+                    prefs.saveCachedSleepBlocks(d.sleepBlocks)
+                }
+                val sNow = settings.value
+                val rName = sNow.displayRingName()
                 val bat = d.batteryPercent
-                if (bat != null && bat <= BatteryNotifier.LOW_THRESHOLD_PCT && !settings.value.lowBatteryNotified) {
-                    BatteryNotifier.sendLowBatteryAlert(getApplication(), bat)
+                if (bat != null && bat <= BatteryNotifier.LOW_THRESHOLD_PCT && !sNow.lowBatteryNotified) {
+                    BatteryNotifier.sendLowBatteryAlert(getApplication(), bat, rName)
                     prefs.setLowBatteryNotified(true)
-                } else if (bat != null && bat > BatteryNotifier.RESET_THRESHOLD_PCT && settings.value.lowBatteryNotified) {
+                } else if (bat != null && bat > BatteryNotifier.RESET_THRESHOLD_PCT && sNow.lowBatteryNotified) {
                     prefs.setLowBatteryNotified(false)
+                }
+                val liveHr = d.heartRateBpm
+                val nowEpoch = Instant.now().epochSecond
+                if (liveHr != null && liveHr in 35..220 && (nowEpoch - sNow.lastHrAlertEpoch) >= 7200L) {
+                    if (sNow.highHrAlertEnabled && sNow.activeWorkoutSport == null && liveHr >= sNow.highHrThreshold) {
+                        BatteryNotifier.sendHighHrAlert(getApplication(), liveHr, sNow.highHrThreshold, rName)
+                        prefs.setLastHrAlertEpoch(nowEpoch)
+                    } else if (sNow.lowHrAlertEnabled && liveHr <= sNow.lowHrThreshold) {
+                        BatteryNotifier.sendLowHrAlert(getApplication(), liveHr, sNow.lowHrThreshold, rName)
+                        prefs.setLastHrAlertEpoch(nowEpoch)
+                    }
                 }
             }
         }
@@ -312,7 +344,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             _isSyncing.value = true
             if (liveData.value.connectionState == ConnectionState.CONNECTED) {
                 bleManager.pullAllData()
-                delay(1200)
+                delay(4800)
             }
             val s = settings.value
             val result = healthConnect.syncRingData(
@@ -331,10 +363,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             if (result.success) {
                 val nowStr = LocalTime.now().format(shortTimeFmt)
                 _lastSyncTime.value = nowStr
-                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
-                if (result.recordsWritten > 0) {
-                    _syncHistory.update { cur ->
-                        (listOf(SyncLogItem(nowStr, result.recordsWritten, result.summary)) + cur).take(10)
+                viewModelScope.launch {
+                    prefs.saveLastSyncTime(nowStr)
+                    if (result.recordsWritten > 0) {
+                        prefs.appendSyncHistory(nowStr, result.recordsWritten, result.summary)
                     }
                 }
                 showToast(
@@ -468,9 +500,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             if (res.success) {
                 val nowStr = LocalTime.now().format(shortTimeFmt)
                 _lastSyncTime.value = nowStr
-                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
-                _syncHistory.update { cur ->
-                    (listOf(SyncLogItem(nowStr, res.recordsWritten, res.summary)) + cur).take(10)
+                viewModelScope.launch {
+                    prefs.saveLastSyncTime(nowStr)
+                    prefs.appendSyncHistory(nowStr, res.recordsWritten, res.summary)
                 }
                 showToast("Saved ${res.summary} → Google Fit")
             } else {
@@ -529,9 +561,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             if (res.success) {
                 val nowStr = LocalTime.now().format(shortTimeFmt)
                 _lastSyncTime.value = nowStr
-                viewModelScope.launch { prefs.saveLastSyncTime(nowStr) }
-                _syncHistory.update { cur ->
-                    (listOf(SyncLogItem(nowStr, res.recordsWritten, "Backdated: ${res.summary}")) + cur).take(10)
+                viewModelScope.launch {
+                    prefs.saveLastSyncTime(nowStr)
+                    prefs.appendSyncHistory(nowStr, res.recordsWritten, "Backdated: ${res.summary}")
                 }
                 showToast("Logged past ${res.summary} → Google Fit")
             } else {
@@ -620,6 +652,43 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("  \"calories\": ${d.calories},")
             appendLine("  \"sleep\": { \"totalMinutes\": $totalSleepMin, \"deepMinutes\": $deepMin, \"lightMinutes\": $lightMin }")
             append("}")
+        }
+    }
+
+    private var lastResumePullEpoch: Long = 0L
+
+    fun onAppResumed() {
+        val s = settings.value
+        val nowSec = Instant.now().epochSecond
+        if (s.autoReconnect && s.savedRingAddress != null && liveData.value.connectionState == ConnectionState.DISCONNECTED) {
+            bleManager.connect(s.savedRingAddress, s.displayRingName())
+        } else if (liveData.value.connectionState == ConnectionState.CONNECTED && (nowSec - lastResumePullEpoch) >= 120L) {
+            lastResumePullEpoch = nowSec
+            bleManager.pullAllData()
+        }
+    }
+
+    fun setCustomRingName(name: String) {
+        viewModelScope.launch { prefs.setCustomRingName(name) }
+        showToast(if (name.trim().isEmpty()) "Reset ring name to default" else "Ring renamed to ${name.trim()}")
+    }
+
+    fun setAlertToggle(key: String, enabled: Boolean) {
+        viewModelScope.launch { prefs.setAlertToggle(key, enabled) }
+    }
+
+    fun setHrThresholds(highBpm: Int, lowBpm: Int) {
+        viewModelScope.launch { prefs.setHrThresholds(highBpm, lowBpm) }
+        showToast("HR alerts: High ≥ ${highBpm.coerceIn(95, 190)} · Low ≤ ${lowBpm.coerceIn(35, 65)} bpm")
+    }
+
+    fun buildExportCsv(): String {
+        val trends = BanditPreferences.parseDailyTrends(settings.value.dailyTrendsCsv)
+        return buildString {
+            appendLine("Date,SleepMinutes,ReadinessScore,RestingHrBpm,StrainScore,Steps")
+            trends.forEach { t ->
+                appendLine("${t.dateIso},${t.sleepMinutes},${t.readinessScore},${t.rhrBpm},${t.strainScore},${t.steps}")
+            }
         }
     }
 
