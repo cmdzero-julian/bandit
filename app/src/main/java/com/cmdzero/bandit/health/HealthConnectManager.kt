@@ -10,6 +10,7 @@ import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Length
@@ -92,7 +93,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 samples = listOf(HeartRateRecord.Sample(time = sampleTime, beatsPerMinute = data.heartRateBpm.toLong())),
-                metadata = Metadata.unknownRecordingMethod(
+                metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), 
                     clientRecordId = "bandit-hr-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
                 )
             )
@@ -107,7 +108,7 @@ class HealthConnectManager(private val context: Context) {
                 time = now,
                 zoneOffset = offset,
                 percentage = Percentage(data.spo2Percent.toDouble()),
-                metadata = Metadata.unknownRecordingMethod(
+                metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), 
                     clientRecordId = "bandit-spo2-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
                 )
             )
@@ -124,7 +125,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 count = data.steps.toLong(),
-                metadata = Metadata.unknownRecordingMethod(clientRecordId = "bandit-steps-$today")
+                metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-steps-$today")
             )
             parts += "Steps (${data.steps})"
 
@@ -137,7 +138,7 @@ class HealthConnectManager(private val context: Context) {
                     endTime = now,
                     endZoneOffset = offset,
                     distance = Length.meters(data.distanceMeters.toDouble()),
-                    metadata = Metadata.unknownRecordingMethod(clientRecordId = "bandit-dist-$today")
+                    metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-dist-$today")
                 )
             }
         }
@@ -152,7 +153,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 energy = Energy.kilocalories(data.calories.toDouble()),
-                metadata = Metadata.unknownRecordingMethod(clientRecordId = "bandit-kcal-$today")
+                metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-kcal-$today")
             )
             parts += "Calories (${data.calories})"
         }
@@ -231,7 +232,7 @@ class HealthConnectManager(private val context: Context) {
             endZoneOffset = endOffset,
             title = "Anko Ring Sleep",
             stages = stages,
-            metadata = Metadata.unknownRecordingMethod(clientRecordId = "bandit-sleep-$sessionDay")
+            metadata = Metadata.autoRecorded(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-sleep-$sessionDay")
         )
     }
 }
