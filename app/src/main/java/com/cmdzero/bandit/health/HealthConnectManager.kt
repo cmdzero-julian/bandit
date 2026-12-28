@@ -94,12 +94,21 @@ class HealthConnectManager(private val context: Context) {
             (data.storedHrHistory.isNotEmpty() || data.heartRateBpm != null) &&
             granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))
         ) {
-            val stepSec = options.hrIntervalMinutes.coerceAtLeast(10) * 60L
-            val hist = data.storedHrHistory.filter { it in 35..220 }.takeLast(48)
             val hrSamples = mutableListOf<HeartRateRecord.Sample>()
-            if (hist.isNotEmpty()) {
+            val earliestAllowed = now.minus(24, ChronoUnit.HOURS)
+            if (data.storedHrTimed.isNotEmpty()) {
+                data.storedHrTimed.forEach { (ringTs, bpm) ->
+                    if (bpm in 35..220) {
+                        val t = JRingProtocol.ringLocalEpochToInstant(ringTs, zone)
+                        if (!t.isBefore(earliestAllowed) && !t.isAfter(now)) {
+                            hrSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
+                        }
+                    }
+                }
+            } else {
+                val stepSec = options.hrIntervalMinutes.coerceAtLeast(10) * 60L
+                val hist = data.storedHrHistory.filter { it in 35..220 }.takeLast(48)
                 val baseEnd = now.minusSeconds(5)
-                val earliestAllowed = now.minus(24, ChronoUnit.HOURS)
                 hist.forEachIndexed { idx, bpm ->
                     val stepsBack = (hist.size - 1 - idx).toLong()
                     val t = baseEnd.minusSeconds(stepsBack * stepSec)
@@ -118,6 +127,7 @@ class HealthConnectManager(private val context: Context) {
                 }
             }
             if (hrSamples.isNotEmpty()) {
+                hrSamples.sortBy { it.time }
                 val firstTime = hrSamples.first().time
                 val lastTime = hrSamples.last().time
                 val recordEnd = if (now.isAfter(lastTime)) now else lastTime.plusSeconds(1)
@@ -222,7 +232,7 @@ class HealthConnectManager(private val context: Context) {
             data.sleepBlocks.isNotEmpty() &&
             granted.contains(HealthPermission.getWritePermission(SleepSessionRecord::class))
         ) {
-            val sleepRecords = buildSleepSessions(data.sleepBlocks, zone)
+            val sleepRecords = buildSleepSessions(SleepRemEstimator.enrichWithEstimatedRem(data.sleepBlocks, data.storedHrTimed), zone)
             if (sleepRecords.isNotEmpty()) {
                 records += sleepRecords
                 parts += "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
@@ -379,6 +389,7 @@ class HealthConnectManager(private val context: Context) {
                     val hcStage = when (sampleType) {
                         SleepStageSample.DEEP -> SleepSessionRecord.STAGE_TYPE_DEEP
                         SleepStageSample.LIGHT -> SleepSessionRecord.STAGE_TYPE_LIGHT
+                        SleepStageSample.REM -> SleepSessionRecord.STAGE_TYPE_REM
                         SleepStageSample.AWAKE -> SleepSessionRecord.STAGE_TYPE_AWAKE
                     }
                     stages += SleepSessionRecord.Stage(

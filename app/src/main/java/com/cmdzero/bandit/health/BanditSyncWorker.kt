@@ -44,7 +44,7 @@ class BanditSyncWorker(
             }
             if (ble.gattReady.value) {
                 // Allow staggered startup sequence (0x02 activity + 0x10 sleep + 0x16 HR history + battery) to stream back
-                delay(7_200)
+                delay(8_500)
                 val snap = ble.liveData.value
                 val prevSnapshots = BanditPreferences.parseSnapshots(settings.snapshotsCsv)
 

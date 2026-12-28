@@ -1028,6 +1028,7 @@ private fun HealthMonitorGrid(
 ) {
     val c = LocalBanditColors.current
     val deepMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+    val remMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
     val lightMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
     val totalSleep = live.sleepBlocks.size * 15
     val distStr = if (metricUnits) {
@@ -1121,8 +1122,9 @@ private fun HealthMonitorGrid(
                         fontSize = 20.sp,
                         color = c.textPrimary
                     )
-                    val deepFrac = if (totalSleep > 0) (deepMin.toFloat() / totalSleep).coerceIn(0.05f, 0.9f) else 0.3f
-                    val lightFrac = if (totalSleep > 0) (lightMin.toFloat() / totalSleep).coerceIn(0.05f, 0.95f) else 0.7f
+                    val deepFrac = if (totalSleep > 0) (deepMin.toFloat() / totalSleep).coerceIn(0.04f, 0.85f) else 0.25f
+                    val remFrac = if (totalSleep > 0 && remMin > 0) (remMin.toFloat() / totalSleep).coerceIn(0.04f, 0.4f) else 0f
+                    val lightFrac = if (totalSleep > 0) (lightMin.toFloat() / totalSleep).coerceIn(0.04f, 0.92f) else 0.75f
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1132,11 +1134,15 @@ private fun HealthMonitorGrid(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Box(Modifier.weight(deepFrac).fillMaxSize().background(Color(0xFF6366F1)))
+                        if (remFrac > 0f) {
+                            Box(Modifier.weight(remFrac).fillMaxSize().background(Color(0xFF38BDF8)))
+                        }
                         Box(Modifier.weight(lightFrac).fillMaxSize().background(Color(0xFFA5B4FC)))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Deep ${deepMin}m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
-                        Text("Light ${lightMin}m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                        Text("D ${deepMin}m", fontFamily = GeistMono, fontSize = 9.5.sp, maxLines = 1, softWrap = false, color = Color(0xFF818CF8))
+                        Text("~REM ${remMin}m", fontFamily = GeistMono, fontSize = 9.5.sp, maxLines = 1, softWrap = false, color = Color(0xFF38BDF8))
+                        Text("L ${lightMin}m", fontFamily = GeistMono, fontSize = 9.5.sp, maxLines = 1, softWrap = false, color = c.textTertiary)
                     }
                 }
             }

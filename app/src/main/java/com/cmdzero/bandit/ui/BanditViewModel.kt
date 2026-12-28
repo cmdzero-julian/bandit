@@ -638,6 +638,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         val d = liveData.value
         val totalSleepMin = d.sleepBlocks.size * 15
         val deepMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+        val remMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
         val lightMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
         return buildString {
             appendLine("{")
@@ -650,7 +651,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("  \"steps\": ${d.steps},")
             appendLine("  \"distanceMeters\": ${d.distanceMeters},")
             appendLine("  \"calories\": ${d.calories},")
-            appendLine("  \"sleep\": { \"totalMinutes\": $totalSleepMin, \"deepMinutes\": $deepMin, \"lightMinutes\": $lightMin }")
+            appendLine("  \"sleep\": { \"totalMinutes\": $totalSleepMin, \"deepMinutes\": $deepMin, \"estRemMinutes\": $remMin, \"lightMinutes\": $lightMin }")
             append("}")
         }
     }

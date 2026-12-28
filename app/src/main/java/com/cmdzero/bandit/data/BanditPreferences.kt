@@ -411,6 +411,7 @@ class BanditPreferences(private val context: Context) {
                 when (s) {
                     SleepStageSample.DEEP -> "D"
                     SleepStageSample.LIGHT -> "L"
+                    SleepStageSample.REM -> "R"
                     SleepStageSample.AWAKE -> "A"
                 }
             }
@@ -487,6 +488,7 @@ class BanditPreferences(private val context: Context) {
                     when (ch) {
                         'D' -> SleepStageSample.DEEP
                         'L' -> SleepStageSample.LIGHT
+                        'R' -> SleepStageSample.REM
                         else -> SleepStageSample.AWAKE
                     }
                 }

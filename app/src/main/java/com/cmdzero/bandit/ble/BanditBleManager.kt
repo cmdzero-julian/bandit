@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import com.cmdzero.bandit.health.SleepRemEstimator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,7 @@ data class RingLiveData(
     val restingHeartRateBpm: Int? = null,
     val hrHistory: List<Int> = emptyList(),
     val storedHrHistory: List<Int> = emptyList(),
+    val storedHrTimed: List<Pair<Long, Int>> = emptyList(),
     val spo2Percent: Int? = null,
     val steps: Int = 0,
     val distanceMeters: Int = 0,
@@ -521,18 +523,28 @@ class BanditBleManager(private val context: Context) {
                 "Live HR: ${decoded.bpm} bpm"
             }
             is DecodedPacket.HrHistoryChunk -> {
-                if (decoded.bpmSamples.isNotEmpty()) {
+                val bpm = decoded.bpmSamples.firstOrNull()
+                if (bpm != null) {
                     _liveData.update { cur ->
-                        val merged = (cur.hrHistory + decoded.bpmSamples).takeLast(48)
+                        val timedMap = cur.storedHrTimed.toMap().toMutableMap()
+                        if (decoded.ringEpochSec > 0L) {
+                            timedMap[decoded.ringEpochSec] = bpm
+                        }
+                        val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(96).map { it.key to it.value }
+                        val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else (cur.storedHrHistory + bpm).takeLast(96)
+                        val merged = (cur.hrHistory + bpm).takeLast(64)
+                        val enrichedSleep = SleepRemEstimator.enrichWithEstimatedRem(cur.sleepBlocks, sortedTimed)
                         cur.copy(
-                            heartRateBpm = cur.heartRateBpm ?: decoded.bpmSamples.lastOrNull(),
+                            heartRateBpm = cur.heartRateBpm ?: bpm,
                             hrHistory = merged,
-                            storedHrHistory = (cur.storedHrHistory + decoded.bpmSamples).takeLast(48),
-                            restingHeartRateBpm = computeRestingHr(merged)
+                            storedHrHistory = histBpms,
+                            storedHrTimed = sortedTimed,
+                            restingHeartRateBpm = computeRestingHr(histBpms.ifEmpty { merged }),
+                            sleepBlocks = enrichedSleep
                         )
                     }
                 }
-                "Stored HR chunk (${decoded.bpmSamples.size} samples)"
+                "Stored HR: ${bpm ?: "—"} bpm"
             }
             is DecodedPacket.LiveHrComplete -> {
                 _liveData.update { it.copy(measuringHr = false) }
@@ -551,7 +563,11 @@ class BanditBleManager(private val context: Context) {
                 _liveData.update { cur ->
                     val existing = cur.sleepBlocks.associateBy { it.ringEpochSec }.toMutableMap()
                     existing[decoded.ringEpochSec] = decoded
-                    cur.copy(sleepBlocks = existing.values.sortedBy { it.ringEpochSec })
+                    val enrichedSleep = SleepRemEstimator.enrichWithEstimatedRem(
+                        existing.values.sortedBy { it.ringEpochSec },
+                        cur.storedHrTimed
+                    )
+                    cur.copy(sleepBlocks = enrichedSleep)
                 }
                 val deep = decoded.samples.count { it == SleepStageSample.DEEP }
                 val light = decoded.samples.count { it == SleepStageSample.LIGHT }

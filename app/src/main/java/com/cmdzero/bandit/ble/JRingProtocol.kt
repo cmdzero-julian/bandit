@@ -24,13 +24,17 @@ object JRingProtocol {
 
     fun emptyPacket(cmd: Int): ByteArray = ByteArray(20).apply { this[0] = cmd.toByte() }
 
-    /** 0x01: Sync phone time + timezone offset hours */
+    /**
+     * 0x01: Sync ring wall-clock to local-like Unix seconds.
+     * Confirmed from live Anko/JRing packet captures: the ring stores and rolls over daily steps
+     * and overnight sleep windows using bytes 1-4 directly as local wall-clock epoch seconds.
+     */
     fun timeSyncPacket(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): ByteArray {
         val pkt = emptyPacket(0x01)
-        val epochSec = now.epochSecond.toInt()
-        val offsetHours = (zone.rules.getOffset(now).totalSeconds / 3600).toByte()
-        ByteBuffer.wrap(pkt, 1, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(epochSec)
-        pkt[5] = offsetHours
+        val offsetSec = zone.rules.getOffset(now).totalSeconds
+        val localEpochSec = (now.epochSecond + offsetSec).toInt()
+        ByteBuffer.wrap(pkt, 1, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(localEpochSec)
+        pkt[5] = 0
         return pkt
     }
 
@@ -158,13 +162,28 @@ object JRingProtocol {
                 }
                 DecodedPacket.SleepBlock(ringTs, samples)
             }
+            0x10 -> {
+                if (bytes.size >= 20 && buf != null) {
+                    val stepSum = (5 until 20).sumOf { bytes[it].toInt() and 0xFF }
+                    DecodedPacket.Ack("15m step block ($stepSum steps)")
+                } else {
+                    DecodedPacket.Ack("Activity history 0x10")
+                }
+            }
             0x16 -> {
                 val sub = (bytes.getOrNull(1)?.toInt() ?: 0) and 0xFF
-                if (sub == 0xa0) {
-                    val bpms = (2 until bytes.size)
+                if (sub == 0xa0 && bytes.size >= 20 && buf != null) {
+                    val ringTs = buf.getInt(2).toLong() and 0xFFFFFFFFL
+                    val bpms = (8 until 20)
                         .map { bytes[it].toInt() and 0xFF }
-                        .filter { it in 40..195 }
-                    DecodedPacket.HrHistoryChunk(bpms)
+                        .filter { it in 35..220 }
+                        .sorted()
+                    if (bpms.isNotEmpty()) {
+                        val medianBpm = bpms[bpms.size / 2]
+                        DecodedPacket.HrHistoryChunk(listOf(medianBpm), ringTs)
+                    } else {
+                        DecodedPacket.Ack("Empty 0x16 A0 chunk")
+                    }
                 } else {
                     DecodedPacket.Ack("HR history frame 0x16 0x%02X".format(sub))
                 }
@@ -197,7 +216,7 @@ object JRingProtocol {
     }
 }
 
-enum class SleepStageSample { DEEP, LIGHT, AWAKE }
+enum class SleepStageSample { DEEP, LIGHT, REM, AWAKE }
 
 sealed interface DecodedPacket {
     data class Battery(val percent: Int) : DecodedPacket
@@ -208,7 +227,7 @@ sealed interface DecodedPacket {
         val calories: Int
     ) : DecodedPacket
     data class LiveHeartRate(val bpm: Int) : DecodedPacket
-    data class HrHistoryChunk(val bpmSamples: List<Int>) : DecodedPacket
+    data class HrHistoryChunk(val bpmSamples: List<Int>, val ringEpochSec: Long = 0L) : DecodedPacket
     data object LiveHrComplete : DecodedPacket
     data object Spo2Progress : DecodedPacket
     data class Spo2Result(val percent: Int) : DecodedPacket
