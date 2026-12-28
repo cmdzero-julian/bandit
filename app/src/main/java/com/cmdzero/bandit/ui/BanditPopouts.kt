@@ -88,7 +88,7 @@ fun DaySwitcherBar(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
-                .background(c.bgSurface)
+                .background(c.bgCard)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -145,7 +145,7 @@ fun DaySwitcherBar(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .background(c.bgSurface)
+                .background(c.bgCard)
                 .clickable(onClick = onOpenCompare)
                 .padding(horizontal = 12.dp, vertical = 11.dp),
             contentAlignment = Alignment.Center
@@ -161,7 +161,7 @@ fun DaySwitcherBar(
             modifier = Modifier
                 .size(42.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (isPullingRing) c.accentGoogle.copy(alpha = 0.2f) else c.bgSurface)
+                .background(if (isPullingRing) c.accentGoogle.copy(alpha = 0.2f) else c.bgCard)
                 .clickable(enabled = !isPullingRing, onClick = onPullRing),
             contentAlignment = Alignment.Center
         ) {
@@ -201,7 +201,7 @@ fun BanditBottomSheetPopout(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(c.bgSurface)
+                    .background(c.bgCard)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -410,12 +410,12 @@ private fun CompareMetricRow(
             }
         }
         // Current day bar
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.bgSurface)) {
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.bgCard)) {
             Box(Modifier.fillMaxWidth(curFrac).fillMaxHeight().clip(CircleShape).background(accent))
         }
         // Baseline bar
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(c.bgSurface)) {
+            Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(c.bgCard)) {
                 Box(Modifier.fillMaxWidth(baseFrac).fillMaxHeight().clip(CircleShape).background(c.textTertiary.copy(alpha = 0.5f)))
             }
             Text("vs ${format(baseVal)}", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
@@ -670,7 +670,7 @@ fun ActivityDetailPopout(
                 Text("Step Goal Progress", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                 Text("${String.format("%,d", steps)} / 8,000", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
             }
-            Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(c.bgSurface)) {
+            Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(c.bgCard)) {
                 Box(
                     Modifier
                         .fillMaxWidth((steps / 8000f).coerceIn(0.03f, 1f))
