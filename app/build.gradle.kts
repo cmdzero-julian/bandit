@@ -17,6 +17,18 @@ android {
         versionName = "0.1.${ciRun ?: 6}"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val persistentKeystore = rootProject.file("bandit-debug.keystore")
+            if (persistentKeystore.exists()) {
+                storeFile = persistentKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

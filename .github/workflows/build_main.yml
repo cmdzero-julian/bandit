@@ -22,7 +22,9 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+            echo "$KEYSTORE_B64" | base64 --decode > "$GITHUB_WORKSPACE/bandit-debug.keystore"
+            cp "$GITHUB_WORKSPACE/bandit-debug.keystore" ~/.android/debug.keystore
+            keytool -list -keystore "$GITHUB_WORKSPACE/bandit-debug.keystore" -storepass android | head -n 10
           fi
       - name: Build Bandit Debug APK
         run: ./gradlew assembleDebug
