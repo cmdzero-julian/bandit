@@ -427,13 +427,11 @@ class BanditPreferences(private val context: Context) {
     }
 
     suspend fun appendSyncHistory(time: String, records: Int, detail: String) {
-        val safeDetail = detail.replace("|", "/").replace("
-", " ")
+        val safeDetail = detail.replace("|", "/").replace("\n", " ")
         context.dataStore.edit { p ->
             val cur = parseSyncHistory(p[Keys.SYNC_HISTORY_CSV] ?: "")
             val updated = (listOf(PersistedSyncEntry(time, records, safeDetail)) + cur).take(10)
-            p[Keys.SYNC_HISTORY_CSV] = updated.joinToString("
-") { "${it.time}|${it.records}|${it.detail}" }
+            p[Keys.SYNC_HISTORY_CSV] = updated.joinToString("\n") { "${it.time}|${it.records}|${it.detail}" }
         }
     }
 
@@ -498,8 +496,7 @@ class BanditPreferences(private val context: Context) {
 
         fun parseSyncHistory(csv: String): List<PersistedSyncEntry> {
             if (csv.isBlank()) return emptyList()
-            return csv.split("
-").mapNotNull { line ->
+            return csv.split("\n").mapNotNull { line ->
                 val parts = line.split("|", limit = 3)
                 if (parts.size < 3) return@mapNotNull null
                 val recs = parts[1].toIntOrNull() ?: return@mapNotNull null
