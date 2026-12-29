@@ -369,12 +369,28 @@ class HealthConnectManager(private val context: Context) {
         val offset = zone.rules.getOffset(now)
         val today = LocalDate.now(zone)
         val startOfDay = today.atStartOfDay(zone).toInstant()
-        val records = mutableListOf<Record>()
         val parts = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        var totalWritten = 0
 
         val ringDevice = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring")
         val versionNow = now.epochSecond
 
+        suspend fun writeBatch(label: String, batch: List<Record>, okSummary: String) {
+            if (batch.isEmpty()) return
+            runCatching {
+                client.insertRecords(batch)
+            }.onSuccess {
+                totalWritten += batch.size
+                parts += okSummary
+            }.onFailure { err ->
+                errors += "$label (${err.message?.take(48) ?: "error"})"
+            }
+        }
+
+        // 1. Heart Rate: write each deduplicated reading as its own immutable 1-second HeartRateRecord
+        // (unique per minute) so Google Health ingests every new reading as a fresh record instead of
+        // skipping in-place updates to a mutable 1-hour bucket.
         if (options.syncHeartRate &&
             (data.storedHrTimed.isNotEmpty() || data.storedHrHistory.isNotEmpty() || data.heartRateBpm != null) &&
             granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))
@@ -406,8 +422,6 @@ class HealthConnectManager(private val context: Context) {
             if (latestLive != null && latestLive in 35..220) {
                 rawSamples += HeartRateRecord.Sample(time = now.minusSeconds(5), beatsPerMinute = latestLive.toLong())
             }
-            // Deduplicate by timestamp (keep latest per minute) and split into clean 1-hour HeartRateRecord
-            // chunks so Google Health / Health Connect ingest every hour cleanly without giant 24h overlap spans.
             val deduped = rawSamples
                 .groupBy { it.time.epochSecond / 60L }
                 .values
@@ -415,41 +429,47 @@ class HealthConnectManager(private val context: Context) {
                 .sortedBy { it.time }
 
             if (deduped.isNotEmpty()) {
-                val byHour = deduped.groupBy { it.time.epochSecond / 3600L }
-                byHour.forEach { (hourBucket, bucketSamples) ->
-                    val firstTime = bucketSamples.first().time
-                    val lastTime = bucketSamples.last().time
-                    val recordEnd = if (lastTime.isAfter(firstTime)) lastTime.plusSeconds(1) else firstTime.plusSeconds(1)
-                    val sOffset = zone.rules.getOffset(firstTime)
-                    val eOffset = zone.rules.getOffset(recordEnd)
-                    records += HeartRateRecord(
-                        startTime = firstTime,
+                // Best-effort cleanup of legacy 1-hour HR buckets from the last 24h to prevent overlap
+                val legacyHourIds = deduped.map { "bandit-hr-h-${it.time.epochSecond / 3600L}" }.distinct()
+                runCatching {
+                    client.deleteRecords(
+                        recordType = HeartRateRecord::class,
+                        recordIdsList = emptyList(),
+                        clientRecordIdsList = legacyHourIds
+                    )
+                }
+
+                val hrBatch = deduped.map { sample ->
+                    val minBucket = sample.time.epochSecond / 60L
+                    val sOffset = zone.rules.getOffset(sample.time)
+                    val endT = sample.time.plusSeconds(1)
+                    val eOffset = zone.rules.getOffset(endT)
+                    HeartRateRecord(
+                        startTime = sample.time,
                         startZoneOffset = sOffset,
-                        endTime = recordEnd,
+                        endTime = endT,
                         endZoneOffset = eOffset,
-                        samples = bucketSamples,
+                        samples = listOf(sample),
                         metadata = Metadata.autoRecorded(
                             device = ringDevice,
-                            clientRecordId = "bandit-hr-h-$hourBucket",
+                            clientRecordId = "bandit-hr-m-$minBucket",
                             clientRecordVersion = versionNow
                         )
                     )
                 }
                 val latestBpm = deduped.last().beatsPerMinute
-                parts += if (deduped.size > 1) {
-                    "HR (${deduped.size} pts in ${byHour.size}h, latest ${latestBpm} bpm)"
-                } else {
-                    "HR (${latestBpm} bpm)"
-                }
+                val label = if (deduped.size > 1) "HR (${deduped.size} pts, latest ${latestBpm} bpm)" else "HR (${latestBpm} bpm)"
+                writeBatch("HR", hrBatch, label)
             }
         }
 
+        // 2. Resting Heart Rate
         val rhr = data.restingHeartRateBpm
         if (options.syncRestingHeartRate &&
             rhr != null &&
             granted.contains(HealthPermission.getWritePermission(RestingHeartRateRecord::class))
         ) {
-            records += RestingHeartRateRecord(
+            val rhrRec = RestingHeartRateRecord(
                 time = now,
                 zoneOffset = offset,
                 beatsPerMinute = rhr.toLong(),
@@ -459,14 +479,15 @@ class HealthConnectManager(private val context: Context) {
                     clientRecordVersion = versionNow
                 )
             )
-            parts += "Resting HR ($rhr bpm)"
+            writeBatch("Resting HR", listOf(rhrRec), "Resting HR ($rhr bpm)")
         }
 
+        // 3. SpO2
         if (options.syncSpo2 &&
             data.spo2Percent != null &&
             granted.contains(HealthPermission.getWritePermission(OxygenSaturationRecord::class))
         ) {
-            records += OxygenSaturationRecord(
+            val spo2Rec = OxygenSaturationRecord(
                 time = now,
                 zoneOffset = offset,
                 percentage = Percentage(data.spo2Percent.toDouble()),
@@ -476,42 +497,143 @@ class HealthConnectManager(private val context: Context) {
                     clientRecordVersion = versionNow
                 )
             )
-            parts += "SpO₂ (${data.spo2Percent}%)"
+            writeBatch("SpO2", listOf(spo2Rec), "SpO₂ (${data.spo2Percent}%)")
         }
 
+        // 4. Steps & Distance: prefer discrete immutable 15-minute ring blocks so Google Health ingests
+        // every new walking block as a brand-new record rather than ignoring edits to a 00:00..now blob.
         if (options.syncSteps &&
             data.steps > 0 &&
             granted.contains(HealthPermission.getWritePermission(StepsRecord::class))
         ) {
-            records += StepsRecord(
-                startTime = startOfDay,
-                startZoneOffset = offset,
-                endTime = now,
-                endZoneOffset = offset,
-                count = data.steps.toLong(),
-                metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-steps-$today", clientRecordVersion = versionNow)
-            )
-            parts += "Steps (${data.steps})"
+            val todayBlocks = data.stepBlocks
+                .filter { b ->
+                    b.steps > 0 &&
+                        JRingProtocol.ringLocalEpochToInstant(b.ringEpochSec, zone).atZone(zone).toLocalDate() == today
+                }
+                .sortedBy { it.ringEpochSec }
 
-            val syncedDistMeters = if (options.calibratedStrideMeters in 0.45f..1.45f && data.steps > 0) {
-                (data.steps * options.calibratedStrideMeters).roundToInt()
+            val canWriteDist = granted.contains(HealthPermission.getWritePermission(DistanceRecord::class))
+            val strideMeters = if (options.calibratedStrideMeters in 0.45f..1.45f) {
+                options.calibratedStrideMeters.toDouble()
+            } else if (data.steps > 0 && data.distanceMeters > 0) {
+                (data.distanceMeters.toDouble() / data.steps.toDouble()).coerceIn(0.45, 1.45)
             } else {
-                data.distanceMeters
+                0.72
             }
-            if (syncedDistMeters > 0 &&
-                granted.contains(HealthPermission.getWritePermission(DistanceRecord::class))
-            ) {
-                records += DistanceRecord(
+
+            val stepBatch = mutableListOf<Record>()
+            if (todayBlocks.isNotEmpty()) {
+                // Remove legacy full-day record for today so discrete 15m blocks don't double-count
+                runCatching {
+                    client.deleteRecords(
+                        recordType = StepsRecord::class,
+                        recordIdsList = emptyList(),
+                        clientRecordIdsList = listOf("bandit-steps-$today")
+                    )
+                }
+                if (canWriteDist) {
+                    runCatching {
+                        client.deleteRecords(
+                            recordType = DistanceRecord::class,
+                            recordIdsList = emptyList(),
+                            clientRecordIdsList = listOf("bandit-dist-$today")
+                        )
+                    }
+                }
+                var sumBlockSteps = 0
+                var lastBlockEnd = startOfDay
+                todayBlocks.forEach { b ->
+                    val bStart = JRingProtocol.ringLocalEpochToInstant(b.ringEpochSec, zone)
+                    val bEnd = bStart.plusSeconds(15 * 60L).let { if (it.isAfter(now)) now else it }
+                    if (bEnd.isAfter(bStart)) {
+                        val sOff = zone.rules.getOffset(bStart)
+                        val eOff = zone.rules.getOffset(bEnd)
+                        stepBatch += StepsRecord(
+                            startTime = bStart,
+                            startZoneOffset = sOff,
+                            endTime = bEnd,
+                            endZoneOffset = eOff,
+                            count = b.steps.toLong(),
+                            metadata = Metadata.autoRecorded(
+                                device = ringDevice,
+                                clientRecordId = "bandit-steps-15m-${bStart.epochSecond}",
+                                clientRecordVersion = versionNow
+                            )
+                        )
+                        if (canWriteDist) {
+                            stepBatch += DistanceRecord(
+                                startTime = bStart,
+                                startZoneOffset = sOff,
+                                endTime = bEnd,
+                                endZoneOffset = eOff,
+                                distance = Length.meters(b.steps * strideMeters),
+                                metadata = Metadata.autoRecorded(
+                                    device = ringDevice,
+                                    clientRecordId = "bandit-dist-15m-${bStart.epochSecond}",
+                                    clientRecordVersion = versionNow
+                                )
+                            )
+                        }
+                        sumBlockSteps += b.steps
+                        if (bEnd.isAfter(lastBlockEnd)) lastBlockEnd = bEnd
+                    }
+                }
+                val remSteps = (data.steps - sumBlockSteps).coerceAtLeast(0)
+                if (remSteps > 0 && now.isAfter(lastBlockEnd.plusSeconds(5))) {
+                    val sOff = zone.rules.getOffset(lastBlockEnd)
+                    stepBatch += StepsRecord(
+                        startTime = lastBlockEnd,
+                        startZoneOffset = sOff,
+                        endTime = now,
+                        endZoneOffset = offset,
+                        count = remSteps.toLong(),
+                        metadata = Metadata.autoRecorded(
+                            device = ringDevice,
+                            clientRecordId = "bandit-steps-tail-$today",
+                            clientRecordVersion = versionNow
+                        )
+                    )
+                    if (canWriteDist) {
+                        stepBatch += DistanceRecord(
+                            startTime = lastBlockEnd,
+                            startZoneOffset = sOff,
+                            endTime = now,
+                            endZoneOffset = offset,
+                            distance = Length.meters(remSteps * strideMeters),
+                            metadata = Metadata.autoRecorded(
+                                device = ringDevice,
+                                clientRecordId = "bandit-dist-tail-$today",
+                                clientRecordVersion = versionNow
+                            )
+                        )
+                    }
+                }
+            } else if (now.isAfter(startOfDay.plusSeconds(5))) {
+                stepBatch += StepsRecord(
                     startTime = startOfDay,
                     startZoneOffset = offset,
                     endTime = now,
                     endZoneOffset = offset,
-                    distance = Length.meters(syncedDistMeters.toDouble()),
-                    metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-dist-$today", clientRecordVersion = versionNow)
+                    count = data.steps.toLong(),
+                    metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-steps-$today", clientRecordVersion = versionNow)
                 )
+                val syncedDistMeters = (data.steps * strideMeters).roundToInt()
+                if (syncedDistMeters > 0 && canWriteDist) {
+                    stepBatch += DistanceRecord(
+                        startTime = startOfDay,
+                        startZoneOffset = offset,
+                        endTime = now,
+                        endZoneOffset = offset,
+                        distance = Length.meters(syncedDistMeters.toDouble()),
+                        metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-dist-$today", clientRecordVersion = versionNow)
+                    )
+                }
             }
+            writeBatch("Steps", stepBatch, "Steps (${data.steps})")
         }
 
+        // 5. Active Calories
         val effectiveActiveCals = CalorieCalculator.estimateDailyActiveCalories(
             ringCalories = data.calories,
             steps = data.steps,
@@ -523,9 +645,10 @@ class HealthConnectManager(private val context: Context) {
         )
         if (options.syncCalories &&
             effectiveActiveCals > 0 &&
+            now.isAfter(startOfDay.plusSeconds(5)) &&
             granted.contains(HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class))
         ) {
-            records += ActiveCaloriesBurnedRecord(
+            val calRec = ActiveCaloriesBurnedRecord(
                 startTime = startOfDay,
                 startZoneOffset = offset,
                 endTime = now,
@@ -533,28 +656,35 @@ class HealthConnectManager(private val context: Context) {
                 energy = Energy.kilocalories(effectiveActiveCals.toDouble()),
                 metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-kcal-$today", clientRecordVersion = versionNow)
             )
-            parts += "Active kcal ($effectiveActiveCals)"
+            writeBatch("Calories", listOf(calRec), "Active kcal ($effectiveActiveCals)")
         }
 
+        // 6. Sleep
         if (options.syncSleep &&
             data.sleepBlocks.isNotEmpty() &&
             granted.contains(HealthPermission.getWritePermission(SleepSessionRecord::class))
         ) {
             val sleepRecords = buildSleepSessions(SleepRemEstimator.enrichWithEstimatedRem(data.sleepBlocks, data.storedHrTimed), zone)
             if (sleepRecords.isNotEmpty()) {
-                records += sleepRecords
-                parts += "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
+                writeBatch(
+                    "Sleep",
+                    sleepRecords,
+                    "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
+                )
             }
         }
 
-        // Optional Est. VO2 Max (Uth-Sorensen MaxHR/RHR heart rate ratio method)
+        // 7. Optional metrics (VO2 Max, Est. BP, Body Profile, BMR)
+        val optionalBatch = mutableListOf<Record>()
+        val optionalLabels = mutableListOf<String>()
+
         if (options.syncVo2Max &&
             rhr != null && rhr in 38..105 &&
             granted.contains(HealthPermission.getWritePermission(Vo2MaxRecord::class))
         ) {
             val estVo2 = ((15.3 * (options.maxHrBpm.coerceIn(130, 220).toDouble() / rhr.toDouble())) * 10.0).roundToInt() / 10.0
             if (estVo2 in 15.0..90.0) {
-                records += Vo2MaxRecord(
+                optionalBatch += Vo2MaxRecord(
                     time = now,
                     zoneOffset = offset,
                     vo2MillilitersPerMinuteKilogram = estVo2,
@@ -565,11 +695,10 @@ class HealthConnectManager(private val context: Context) {
                         clientRecordVersion = versionNow
                     )
                 )
-                parts += "VO₂ Max ($estVo2)"
+                optionalLabels += "VO₂ Max ($estVo2)"
             }
         }
 
-        // Optional Est. Blood Pressure (opt-in rough optical estimate)
         val sysBp = options.lastBpSystolic
         val diaBp = options.lastBpDiastolic
         if (options.syncBloodPressure &&
@@ -577,7 +706,7 @@ class HealthConnectManager(private val context: Context) {
             sysBp in 70..220 && diaBp in 40..140 &&
             granted.contains(HealthPermission.getWritePermission(BloodPressureRecord::class))
         ) {
-            records += BloodPressureRecord(
+            optionalBatch += BloodPressureRecord(
                 time = now,
                 zoneOffset = offset,
                 systolic = Pressure.millimetersOfMercury(sysBp.toDouble()),
@@ -590,36 +719,34 @@ class HealthConnectManager(private val context: Context) {
                     clientRecordVersion = versionNow
                 )
             )
-            parts += "Est. BP ($sysBp/$diaBp)"
+            optionalLabels += "Est. BP ($sysBp/$diaBp)"
         }
 
-        // Optional Body Profile (Weight & Height)
         if (options.syncBodyProfile) {
             if (options.profileWeightKg in 35..220 &&
                 granted.contains(HealthPermission.getWritePermission(WeightRecord::class))
             ) {
-                records += WeightRecord(
+                optionalBatch += WeightRecord(
                     time = now,
                     zoneOffset = offset,
                     weight = Mass.kilograms(options.profileWeightKg.toDouble()),
                     metadata = Metadata.manualEntry(clientRecordId = "bandit-weight-$today", clientRecordVersion = versionNow)
                 )
-                parts += "Weight (${options.profileWeightKg} kg)"
+                optionalLabels += "Weight (${options.profileWeightKg} kg)"
             }
             if (options.profileHeightCm in 120..230 &&
                 granted.contains(HealthPermission.getWritePermission(HeightRecord::class))
             ) {
-                records += HeightRecord(
+                optionalBatch += HeightRecord(
                     time = now,
                     zoneOffset = offset,
                     height = Length.meters(options.profileHeightCm / 100.0),
                     metadata = Metadata.manualEntry(clientRecordId = "bandit-height-$today", clientRecordVersion = versionNow)
                 )
-                parts += "Height (${options.profileHeightCm} cm)"
+                optionalLabels += "Height (${options.profileHeightCm} cm)"
             }
         }
 
-        // Optional Basal Metabolic Rate (BMR)
         if (options.syncBmr &&
             granted.contains(HealthPermission.getWritePermission(BasalMetabolicRateRecord::class))
         ) {
@@ -630,30 +757,36 @@ class HealthConnectManager(private val context: Context) {
                 options.profileSex
             )
             if (bmr in 800..4500) {
-                records += BasalMetabolicRateRecord(
+                optionalBatch += BasalMetabolicRateRecord(
                     time = now,
                     zoneOffset = offset,
                     basalMetabolicRate = Power.kilocaloriesPerDay(bmr.toDouble()),
                     metadata = Metadata.manualEntry(clientRecordId = "bandit-bmr-$today", clientRecordVersion = versionNow)
                 )
-                parts += "BMR ($bmr kcal/d)"
+                optionalLabels += "BMR ($bmr kcal/d)"
             }
         }
 
-        if (records.isEmpty()) {
+        if (optionalBatch.isNotEmpty()) {
+            writeBatch("Optional", optionalBatch, optionalLabels.joinToString(", "))
+        }
+
+        if (totalWritten == 0 && errors.isEmpty()) {
             return HealthSyncResult(true, 0, "No new ring records ready to push")
         }
 
-        return runCatching {
-            client.insertRecords(records)
-            HealthSyncResult(
-                success = true,
-                recordsWritten = records.size,
-                summary = parts.joinToString(", ")
-            )
-        }.getOrElse { err ->
-            HealthSyncResult(false, 0, err.message ?: "Health Connect write failed")
+        val summary = buildString {
+            if (parts.isNotEmpty()) append(parts.joinToString(", "))
+            if (errors.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("Failed: ${errors.joinToString("; ")}")
+            }
         }
+        return HealthSyncResult(
+            success = totalWritten > 0 || errors.isEmpty(),
+            recordsWritten = totalWritten,
+            summary = summary
+        )
     }
 
 

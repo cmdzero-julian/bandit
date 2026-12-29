@@ -712,12 +712,23 @@ class BanditBleManager(private val context: Context) {
             }
             is DecodedPacket.LiveHeartRate -> {
                 lastLiveHrMs = System.currentTimeMillis()
+                val zone = java.time.ZoneId.systemDefault()
+                val nowInst = java.time.Instant.now()
+                val ringLocalNow = ((nowInst.epochSecond + zone.rules.getOffset(nowInst).totalSeconds) / 60L) * 60L
                 _liveData.update { cur ->
                     val updated = (cur.hrHistory + decoded.bpm).takeLast(32)
+                    val timedMap = cur.storedHrTimed.toMap().toMutableMap()
+                    if (decoded.bpm in 35..220) {
+                        timedMap[ringLocalNow] = decoded.bpm
+                    }
+                    val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(96).map { it.key to it.value }
+                    val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else updated
                     cur.copy(
                         heartRateBpm = decoded.bpm,
                         hrHistory = updated,
-                        restingHeartRateBpm = computeRestingHr(updated)
+                        storedHrTimed = sortedTimed,
+                        storedHrHistory = histBpms,
+                        restingHeartRateBpm = computeRestingHr(histBpms)
                     )
                 }
                 "Live HR: ${decoded.bpm} bpm"

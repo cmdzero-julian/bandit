@@ -216,12 +216,14 @@ class BanditSyncWorker(
                         calibratedStrideMeters = settings.calibratedStrideMeters
                     )
                 )
+                val nowStr = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a"))
                 if (syncRes.success) {
-                    val nowStr = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a"))
                     prefs.saveLastSyncTime(nowStr, nowEpoch)
                     if (syncRes.recordsWritten > 0) {
                         prefs.appendSyncHistory(nowStr, syncRes.recordsWritten, "Auto: ${syncRes.summary}")
                     }
+                } else {
+                    prefs.appendSyncHistory(nowStr, 0, "Auto failed: ${syncRes.summary}")
                 }
 
                 // Morning Sleep & Readiness Brief (05:00 - 11:30, once per day when >= 60m sleep pulled)
