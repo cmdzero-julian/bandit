@@ -434,7 +434,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 } else {
-                    // If an external workout (e.g. Google Fit) ended within the last 90s while ring is connected,
+                    // If an external workout (e.g. Google Health) ended within the last 90s while ring is connected,
                     // auto-trigger a 60s ring HRR cooldown scan
                     val justEnded = list.firstOrNull {
                         !it.isFromBandit &&
@@ -455,7 +455,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } else if (showFeedback) {
-                showToast("Grant Health Connect read access to import Fit workouts")
+                showToast("Grant Health Connect read access to import Google Health workouts")
             }
             _isLoadingWorkouts.value = false
         }
@@ -750,7 +750,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     prefs.saveLastSyncTime(nowStr)
                     prefs.appendSyncHistory(nowStr, res.recordsWritten, res.summary)
                 }
-                showToast("Saved ${res.summary} → Google Fit · Measuring 1m HRR…")
+                showToast("Saved ${res.summary} → Google Health · Measuring 1m HRR…")
                 if (liveData.value.connectionState == ConnectionState.CONNECTED) {
                     val peakHint = windowHrs.maxOfOrNull { it.second } ?: liveData.value.heartRateBpm
                     runHrrCooldownCheck(peakHint)
@@ -869,7 +869,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     prefs.saveLastSyncTime(nowStr)
                     prefs.appendSyncHistory(nowStr, res.recordsWritten, "Backdated: ${res.summary}")
                 }
-                showToast("Logged past ${res.summary} → Google Fit")
+                showToast("Logged past ${res.summary} → Google Health")
             } else {
                 showToast(res.summary)
             }
@@ -905,7 +905,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * In-app-only rough optical pulse-wave estimate for blood pressure.
-     * Deliberately NOT written to Health Connect / Google Fit.
+     * Deliberately NOT written to Health Connect / Google Health.
      */
     fun runEstimatedBpCheck() {
         if (_isEstimatingBp.value) return

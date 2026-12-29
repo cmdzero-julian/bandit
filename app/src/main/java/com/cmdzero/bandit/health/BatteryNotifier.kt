@@ -141,7 +141,7 @@ object BatteryNotifier {
             channelId = CHANNEL_INSIGHTS,
             notifId = NOTIF_ID_MORNING,
             title = "Morning Brief · ${h}h ${m}m sleep",
-            body = "Deep sleep $deepPct%$rhrPart. Overnight data synced to Google Fit."
+            body = "Deep sleep $deepPct%$rhrPart. Overnight data synced to Google Health."
         )
     }
 
@@ -161,7 +161,7 @@ object BatteryNotifier {
             channelId = CHANNEL_INSIGHTS,
             notifId = NOTIF_ID_WORKOUT,
             title = "Active movement detected (+$stepBurst steps)",
-            body = "Open Bandit and use Log Past (4h) to tag this session in Google Fit."
+            body = "Open Bandit and use Log Past (4h) to tag this session in Google Health."
         )
     }
 }

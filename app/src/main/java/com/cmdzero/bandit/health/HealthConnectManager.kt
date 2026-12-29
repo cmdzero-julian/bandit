@@ -259,6 +259,7 @@ class HealthConnectManager(private val context: Context) {
                 val pkg = rec.metadata.dataOrigin.packageName
                 val srcLabel = when {
                     pkg == "com.cmdzero.bandit" -> "Bandit"
+                    pkg.contains("fitbit", ignoreCase = true) || pkg.contains("googlehealth", ignoreCase = true) -> "Google Health"
                     pkg.contains("fitness", ignoreCase = true) -> "Google Fit"
                     pkg.contains("shealth", ignoreCase = true) || pkg.contains("samsung", ignoreCase = true) -> "Samsung Health"
                     pkg.contains("strava", ignoreCase = true) -> "Strava"
@@ -324,22 +325,25 @@ class HealthConnectManager(private val context: Context) {
         val records = mutableListOf<Record>()
         val parts = mutableListOf<String>()
 
+        val ringDevice = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring")
+        val versionNow = now.epochSecond
+
         if (options.syncHeartRate &&
-            (data.storedHrHistory.isNotEmpty() || data.heartRateBpm != null) &&
+            (data.storedHrTimed.isNotEmpty() || data.storedHrHistory.isNotEmpty() || data.heartRateBpm != null) &&
             granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))
         ) {
-            val hrSamples = mutableListOf<HeartRateRecord.Sample>()
+            val rawSamples = mutableListOf<HeartRateRecord.Sample>()
             val earliestAllowed = now.minus(24, ChronoUnit.HOURS)
             if (data.storedHrTimed.isNotEmpty()) {
                 data.storedHrTimed.forEach { (ringTs, bpm) ->
                     if (bpm in 35..220) {
                         val t = JRingProtocol.ringLocalEpochToInstant(ringTs, zone)
                         if (!t.isBefore(earliestAllowed) && !t.isAfter(now)) {
-                            hrSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
+                            rawSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
                         }
                     }
                 }
-            } else {
+            } else if (data.storedHrHistory.isNotEmpty()) {
                 val stepSec = options.hrIntervalMinutes.coerceAtLeast(10) * 60L
                 val hist = data.storedHrHistory.filter { it in 35..220 }.takeLast(48)
                 val baseEnd = now.minusSeconds(5)
@@ -347,40 +351,46 @@ class HealthConnectManager(private val context: Context) {
                     val stepsBack = (hist.size - 1 - idx).toLong()
                     val t = baseEnd.minusSeconds(stepsBack * stepSec)
                     if (!t.isBefore(earliestAllowed)) {
-                        hrSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
+                        rawSamples += HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong())
                     }
                 }
             }
             val latestLive = data.heartRateBpm
             if (latestLive != null && latestLive in 35..220) {
-                val lastSample = hrSamples.lastOrNull()
-                if (lastSample == null || lastSample.beatsPerMinute != latestLive.toLong() ||
-                    lastSample.time.isBefore(now.minusSeconds(60))
-                ) {
-                    hrSamples += HeartRateRecord.Sample(time = now.minusSeconds(5), beatsPerMinute = latestLive.toLong())
-                }
+                rawSamples += HeartRateRecord.Sample(time = now.minusSeconds(5), beatsPerMinute = latestLive.toLong())
             }
-            if (hrSamples.isNotEmpty()) {
-                hrSamples.sortBy { it.time }
-                val firstTime = hrSamples.first().time
-                val lastTime = hrSamples.last().time
-                val recordEnd = if (now.isAfter(lastTime)) now else lastTime.plusSeconds(1)
-                val recId = if (hrSamples.size > 1) {
-                    "bandit-hr-batch-$today-${firstTime.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
-                } else {
-                    "bandit-hr-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
+            // Deduplicate by timestamp (keep latest per minute) and split into clean 1-hour HeartRateRecord
+            // chunks so Google Health / Health Connect ingest every hour cleanly without giant 24h overlap spans.
+            val deduped = rawSamples
+                .groupBy { it.time.epochSecond / 60L }
+                .values
+                .map { it.last() }
+                .sortedBy { it.time }
+
+            if (deduped.isNotEmpty()) {
+                val byHour = deduped.groupBy { it.time.epochSecond / 3600L }
+                byHour.forEach { (hourBucket, bucketSamples) ->
+                    val firstTime = bucketSamples.first().time
+                    val lastTime = bucketSamples.last().time
+                    val recordEnd = if (lastTime.isAfter(firstTime)) lastTime.plusSeconds(1) else firstTime.plusSeconds(1)
+                    val sOffset = zone.rules.getOffset(firstTime)
+                    val eOffset = zone.rules.getOffset(recordEnd)
+                    records += HeartRateRecord(
+                        startTime = firstTime,
+                        startZoneOffset = sOffset,
+                        endTime = recordEnd,
+                        endZoneOffset = eOffset,
+                        samples = bucketSamples,
+                        metadata = Metadata(
+                            device = ringDevice,
+                            clientRecordId = "bandit-hr-h-$hourBucket",
+                            clientRecordVersion = versionNow
+                        )
+                    )
                 }
-                records += HeartRateRecord(
-                    startTime = firstTime,
-                    startZoneOffset = offset,
-                    endTime = recordEnd,
-                    endZoneOffset = offset,
-                    samples = hrSamples,
-                    metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = recId)
-                )
-                val latestBpm = hrSamples.last().beatsPerMinute
-                parts += if (hrSamples.size > 1) {
-                    "HR (${hrSamples.size} pts, latest ${latestBpm} bpm)"
+                val latestBpm = deduped.last().beatsPerMinute
+                parts += if (deduped.size > 1) {
+                    "HR (${deduped.size} pts in ${byHour.size}h, latest ${latestBpm} bpm)"
                 } else {
                     "HR (${latestBpm} bpm)"
                 }
@@ -397,8 +407,9 @@ class HealthConnectManager(private val context: Context) {
                 zoneOffset = offset,
                 beatsPerMinute = rhr.toLong(),
                 metadata = Metadata(
-                    device = Device(type = Device.TYPE_RING),
-                    clientRecordId = "bandit-rhr-$today"
+                    device = ringDevice,
+                    clientRecordId = "bandit-rhr-$today",
+                    clientRecordVersion = versionNow
                 )
             )
             parts += "Resting HR ($rhr bpm)"
@@ -429,7 +440,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 count = data.steps.toLong(),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-steps-$today")
+                metadata = Metadata(device = ringDevice, clientRecordId = "bandit-steps-$today", clientRecordVersion = versionNow)
             )
             parts += "Steps (${data.steps})"
 
@@ -447,7 +458,7 @@ class HealthConnectManager(private val context: Context) {
                     endTime = now,
                     endZoneOffset = offset,
                     distance = Length.meters(syncedDistMeters.toDouble()),
-                    metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-dist-$today")
+                    metadata = Metadata(device = ringDevice, clientRecordId = "bandit-dist-$today", clientRecordVersion = versionNow)
                 )
             }
         }
@@ -471,7 +482,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 energy = Energy.kilocalories(effectiveActiveCals.toDouble()),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-kcal-$today")
+                metadata = Metadata(device = ringDevice, clientRecordId = "bandit-kcal-$today", clientRecordVersion = versionNow)
             )
             parts += "Active kcal ($effectiveActiveCals)"
         }
@@ -728,7 +739,7 @@ class HealthConnectManager(private val context: Context) {
 
         val calStride = (weightedMeters / totalMatchedSteps).toFloat().coerceIn(0.45f, 1.45f)
         val totalKm = weightedMeters / 1000.0
-        val srcNote = if (ringMatchedSessions > 0) "ring+GPS" else "Fit/Strava GPS"
+        val srcNote = if (ringMatchedSessions > 0) "ring+GPS" else "Health/Strava GPS"
         val summary = String.format(
             "%.2f m/step · %d %s workout%s (%.1f km)",
             calStride,

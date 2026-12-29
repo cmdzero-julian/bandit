@@ -123,7 +123,7 @@ fun BanditApp(
     onRequestHealthPermissions: () -> Unit,
     isBatteryUnrestricted: Boolean,
     onRequestBatteryUnrestricted: () -> Unit,
-    onOpenGoogleFit: () -> Unit,
+    onOpenGoogleHealth: () -> Unit,
     onShareJson: (String) -> Unit,
     onShareCsv: (String) -> Unit
 ) {
@@ -352,7 +352,7 @@ fun BanditApp(
                                 onSyncNow = { viewModel.syncToGoogleNow() },
                                 onCadenceChange = { viewModel.setSyncCadence(it) },
                                 onToggleMetric = { key, on -> viewModel.setSyncToggle(key, on) },
-                                onOpenGoogleFit = onOpenGoogleFit,
+                                onOpenGoogleHealth = onOpenGoogleHealth,
                                 onExportJson = { onShareJson(viewModel.buildExportJson()) },
                                 onExportCsv = { onShareCsv(viewModel.buildExportCsv()) }
                             )
@@ -1457,7 +1457,7 @@ private fun SportSessionCard(
     if (showSportPicker) {
         BanditBottomSheetPopout(
             title = "Select Workout",
-            subtitle = "Choose the sport type to track or log to Google Fit",
+            subtitle = "Choose the sport type to track or log to Google Health",
             heroTint = c.accentActivity,
             onDismiss = { showSportPicker = false }
         ) {
@@ -1814,7 +1814,7 @@ private fun HealthMonitorGrid(
             }
         }
 
-        // In-App-Only Rough Estimated Blood Pressure Card (explicitly NOT synced to Google Fit)
+        // In-App-Only Rough Estimated Blood Pressure Card (explicitly NOT synced to Google Health)
         BevelCard(contentPadding = PaddingValues(15.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2197,7 +2197,7 @@ private fun SyncedWorkoutsCard(
                         color = c.textPrimary
                     )
                     Text(
-                        text = "Google Fit & Bandit · Read-only (no duplicates)",
+                        text = "Google Health & Bandit · Read-only (no duplicates)",
                         fontFamily = GeistSans,
                         fontSize = 11.sp,
                         color = c.textTertiary
@@ -2232,7 +2232,7 @@ private fun SyncedWorkoutsCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Track a workout in Google Fit and view its Zone 1, 2 & 3 heart rate breakdown here automatically—Bandit only reads external workouts and never writes duplicates back.",
+                        text = "Track a workout in Google Health and view its Zone 1, 2 & 3 heart rate breakdown here automatically—Bandit only reads external workouts and never writes duplicates back.",
                         fontFamily = GeistSans,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -2265,7 +2265,7 @@ private fun SyncedWorkoutsCard(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "No workouts in the last 14 days yet. Start one in Google Fit (or Bandit) and sync your ring—Zone 1, 2 & 3 splits will appear here automatically.",
+                        text = "No workouts in the last 14 days yet. Start one in Google Health (or Bandit) and sync your ring—Zone 1, 2 & 3 splits will appear here automatically.",
                         fontFamily = GeistSans,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -2397,7 +2397,7 @@ private fun GoogleSyncScreen(
     onSyncNow: () -> Unit,
     onCadenceChange: (String) -> Unit,
     onToggleMetric: (String, Boolean) -> Unit,
-    onOpenGoogleFit: () -> Unit,
+    onOpenGoogleHealth: () -> Unit,
     onExportJson: () -> Unit,
     onExportCsv: () -> Unit
 ) {
@@ -2423,7 +2423,7 @@ private fun GoogleSyncScreen(
                             Text(
                                 text = when {
                                     !hcAvailable -> "Install Health Connect from Play Store"
-                                    hcGranted -> "Connected · Feeds Google Fit & Samsung Health"
+                                    hcGranted -> "Connected · Feeds Google Health & Samsung Health"
                                     else -> "Permissions required to write ring metrics"
                                 },
                                 fontFamily = GeistSans,
@@ -2507,7 +2507,7 @@ private fun GoogleSyncScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.bgPill)
-                                .clickable(onClick = onOpenGoogleFit)
+                                .clickable(onClick = onOpenGoogleHealth)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2971,7 +2971,7 @@ private fun RingSettingsScreen(
                         Text("Every 10m", fontFamily = GeistMono, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.accentVitals)
                     }
                     Text(
-                        text = "Always recording on the 10-minute ring schedule so Google Fit gets the richest possible timeline.",
+                        text = "Always recording on the 10-minute ring schedule so Google Health gets the richest possible timeline.",
                         fontFamily = GeistSans,
                         fontSize = 12.sp,
                         color = c.textSecondary
@@ -3267,7 +3267,7 @@ private fun RingSettingsScreen(
                 }
             }
 
-            // GPS Stride Calibration (Google Fit / Strava)
+            // GPS Stride Calibration (Google Health / Strava)
             BevelCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -3289,7 +3289,7 @@ private fun RingSettingsScreen(
                                         String.format("%.2f m/step (GPS calibrated)", settings.calibratedStrideMeters)
                                     }
                                 } else {
-                                    "Uses Google Fit / Strava GPS runs to calibrate ring steps → distance"
+                                    "Uses Google Health / Strava GPS runs to calibrate ring steps → distance"
                                 },
                                 fontFamily = GeistMono,
                                 fontSize = 11.sp,
@@ -3308,7 +3308,7 @@ private fun RingSettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                "Calibrate from Fit / Strava",
+                                "Calibrate from Health / Strava",
                                 fontFamily = GeistSans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,

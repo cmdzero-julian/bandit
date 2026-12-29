@@ -2,6 +2,7 @@ package com.cmdzero.bandit
 
 import android.Manifest
 import android.content.Intent
+import androidx.health.connect.client.HealthConnectClient
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -89,12 +90,15 @@ class MainActivity : ComponentActivity() {
                     onRequestHealthPermissions = {
                         healthPermissionLauncher.launch(viewModel.healthConnect.requiredPermissions)
                     },
-                    onOpenGoogleFit = {
-                        val fitIntent = packageManager.getLaunchIntentForPackage("com.google.android.apps.fitness")
-                        if (fitIntent != null) {
-                            startActivity(fitIntent)
+                    onOpenGoogleHealth = {
+                        val ghIntent = packageManager.getLaunchIntentForPackage("com.fitbit.FitbitMobile")
+                        if (ghIntent != null) {
+                            startActivity(ghIntent)
                         } else {
-                            viewModel.showToast("Google Fit app not installed")
+                            val hcIntent = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)
+                            runCatching { startActivity(hcIntent) }.onFailure {
+                                viewModel.showToast("Google Health app not installed")
+                            }
                         }
                     },
                     isBatteryUnrestricted = isBatteryUnrestricted,
