@@ -486,7 +486,7 @@ class BanditPreferences(private val context: Context) {
 
     suspend fun saveCachedSleepBlocks(blocks: List<DecodedPacket.SleepBlock>) {
         if (blocks.isEmpty()) return
-        val encoded = blocks.takeLast(64).joinToString(";") { b ->
+        val encoded = blocks.takeLast(128).joinToString(";") { b ->
             val codeStr = b.samples.joinToString("") { s ->
                 when (s) {
                     SleepStageSample.DEEP -> "D"

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmdzero.bandit.ble.ConnectionState
+import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.health.BaselineAlertLevel
@@ -265,7 +266,7 @@ fun BevelHeroTrioCard(
     onOpenSleep: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val sleepMin = overrideSleepMinutes ?: (live.sleepBlocks.size * 15)
+    val sleepMin = overrideSleepMinutes ?: (JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15)
     val steps = overrideSteps ?: live.steps
     val coachingText = buildCoachingLine(live, recovery, sleepMin, steps)
 

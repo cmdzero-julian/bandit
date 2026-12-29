@@ -23,6 +23,7 @@ import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.health.ExternalWorkoutSession
 import com.cmdzero.bandit.health.HealthConnectManager
 import com.cmdzero.bandit.health.HealthSyncOptions
+import com.cmdzero.bandit.widget.BanditWidgetUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -129,6 +130,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private val shortTimeFmt = DateTimeFormatter.ofPattern("h:mm a")
+    private var lastWidgetRefreshMs: Long = 0L
 
     init {
         refreshHealthConnectStatus()
@@ -193,7 +195,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val todayIso = LocalDate.now().toString()
                 val rec = computeRecovery(d, settings.value)
-                val sleepMin = d.sleepBlocks.size * 15
+                val todaySleepBlocks = JRingProtocol.overnightSleepBlocksForDate(d.sleepBlocks)
+                val sleepMin = todaySleepBlocks.size * 15
                 val sCur = settings.value
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
@@ -205,8 +208,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                         heightCm = sCur.profileHeightCm,
                         sex = sCur.profileSex
                     )
-                    val deepMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
-                    val remMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+                    val deepMin = todaySleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+                    val remMin = todaySleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
                     val analytics = BanditHealthAnalytics.compute(
                         live = d,
                         settings = sCur,
@@ -242,6 +245,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (d.sleepBlocks.isNotEmpty()) {
                     prefs.saveCachedSleepBlocks(d.sleepBlocks)
+                }
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastWidgetRefreshMs >= 20_000L) {
+                    lastWidgetRefreshMs = nowMs
+                    BanditWidgetUpdater.refreshAll(getApplication())
                 }
                 if (d.storedHrTimed.isNotEmpty()) {
                     prefs.saveCachedHrTimed(d.storedHrTimed)
@@ -304,8 +312,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun computeRecovery(live: RingLiveData, s: BanditSettings): RecoveryBreakdown {
-        val totalSleepMin = live.sleepBlocks.size * 15
-        val deepMin = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+        val overnightBlocks = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks)
+        val totalSleepMin = overnightBlocks.size * 15
+        val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val deepPct = if (totalSleepMin > 0) ((deepMin * 100f) / totalSleepMin).toInt() else null
 
         val sleepScore: Int? = if (totalSleepMin > 0) {
@@ -548,7 +557,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             else -> "system"
         }
         _themeModeOverride.value = next
-        viewModelScope.launch { prefs.setThemeMode(next) }
+        viewModelScope.launch {
+            prefs.setThemeMode(next)
+            BanditWidgetUpdater.refreshAll(getApplication())
+        }
         showToast(
             when (next) {
                 "system" -> "Theme: Follow System"
@@ -876,10 +888,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun buildExportJson(): String {
         val d = liveData.value
-        val totalSleepMin = d.sleepBlocks.size * 15
-        val deepMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
-        val remMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
-        val lightMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
+        val overnightBlocks = JRingProtocol.overnightSleepBlocksForDate(d.sleepBlocks)
+        val totalSleepMin = overnightBlocks.size * 15
+        val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+        val remMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+        val lightMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
         return buildString {
             appendLine("{")
             appendLine("  \"app\": \"Bandit\",")

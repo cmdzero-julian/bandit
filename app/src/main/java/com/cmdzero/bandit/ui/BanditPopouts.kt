@@ -570,18 +570,21 @@ fun SleepDetailPopout(
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val totalMin = if (isToday) live.sleepBlocks.size * 15 else selectedPoint.sleepMinutes
-    val deepMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
-    val remMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
+    val zone = remember { ZoneId.systemDefault() }
+    val overnightBlocks = remember(live.sleepBlocks) {
+        JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks, LocalDate.now(zone), zone)
+    }
+    val totalMin = if (isToday) overnightBlocks.size * 15 else selectedPoint.sleepMinutes
+    val deepMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
+    val remMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
     val lightMin = (totalMin - deepMin - remMin).coerceAtLeast(0)
     val goalPct = if (sleepGoalMinutes > 0) ((totalMin * 100f) / sleepGoalMinutes).toInt().coerceIn(0, 100) else 0
 
-    val zone = remember { ZoneId.systemDefault() }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
     var selectedBlockIdx by remember { mutableStateOf<Int?>(null) }
 
-    val blockStages = remember(live.sleepBlocks) {
-        live.sleepBlocks.map { block ->
+    val blockStages = remember(overnightBlocks) {
+        overnightBlocks.map { block ->
             val dominant = when {
                 block.samples.count { it == SleepStageSample.DEEP } >= 6 -> SleepStageSample.DEEP
                 block.samples.count { it == SleepStageSample.REM } >= 6 -> SleepStageSample.REM
@@ -1792,7 +1795,7 @@ fun SleepDebtDetailPopout(
                 val d = runCatching { LocalDate.parse(pt.dateIso) }.getOrNull()
                 Triple(d?.format(dayFmt)?.uppercase() ?: pt.dateIso, d?.format(shortFmt)?.uppercase() ?: pt.dateIso.takeLast(2), pt.sleepMinutes)
             }
-        val todayMin = live.sleepBlocks.size * 15
+        val todayMin = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15
         if (todayMin > 0) {
             past + Triple("LAST NIGHT", "NOW", todayMin)
         } else past

@@ -13,6 +13,7 @@ import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.DailyTrendPoint
+import com.cmdzero.bandit.widget.BanditWidgetUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import java.time.Instant
@@ -161,7 +162,8 @@ class BanditSyncWorker(
                     prefs.recordDailyRhr(todayIso, rhr)
                 }
 
-                val sleepMin = snap.sleepBlocks.size * 15
+                val overnightSleep = JRingProtocol.overnightSleepBlocksForDate(snap.sleepBlocks)
+                val sleepMin = overnightSleep.size * 15
                 if (snap.steps > 0 || sleepMin > 0 || snap.restingHeartRateBpm != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
                         ringCalories = snap.calories,
@@ -172,8 +174,8 @@ class BanditSyncWorker(
                         heightCm = settings.profileHeightCm,
                         sex = settings.profileSex
                     )
-                    val deepMin = snap.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
-                    val remMin = snap.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+                    val deepMin = overnightSleep.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+                    val remMin = overnightSleep.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
                     prefs.recordDailyTrend(
                         DailyTrendPoint(
                             dateIso = todayIso,
@@ -228,11 +230,12 @@ class BanditSyncWorker(
                     sleepMin >= 60 &&
                     settings.lastMorningBriefDate != todayIso
                 ) {
-                    val deepMin = snap.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+                    val deepMin = overnightSleep.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
                     val deepPct = ((deepMin * 100f) / sleepMin).toInt().coerceIn(0, 100)
                     BatteryNotifier.sendMorningBrief(applicationContext, sleepMin, deepPct, snap.restingHeartRateBpm)
                     prefs.setLastMorningBriefDate(todayIso)
                 }
+                BanditWidgetUpdater.refreshAll(applicationContext)
             } else {
                 // Missed-sync watchdog (> 6h since last successful sync, once per day)
                 if (settings.missedSyncAlertEnabled &&

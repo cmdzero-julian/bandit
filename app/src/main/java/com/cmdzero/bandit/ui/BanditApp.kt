@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmdzero.bandit.ble.ConnectionState
+import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.PacketLogEntry
 import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.ScannedRing
@@ -617,16 +618,19 @@ private fun TodayScreen(
         heightCm = settings.profileHeightCm,
         sex = settings.profileSex
     )
+    val todaySleepBlocks = remember(live.sleepBlocks, todayDate) {
+        JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks, todayDate)
+    }
     val todayPoint = DailyTrendPoint(
         dateIso = todayDate.toString(),
-        sleepMinutes = live.sleepBlocks.size * 15,
+        sleepMinutes = todaySleepBlocks.size * 15,
         readinessScore = recovery.readinessScore ?: 0,
         rhrBpm = recovery.rhrBpm ?: 0,
         strainScore = recovery.strainScore,
         steps = live.steps,
         calories = todayActiveCals,
-        deepMinutes = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } },
-        remMinutes = live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } },
+        deepMinutes = todaySleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } },
+        remMinutes = todaySleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } },
         spo2Pct = live.spo2Percent ?: 0
     )
     val allPointsByDate = remember(savedTrends, todayPoint) {
@@ -1520,10 +1524,11 @@ private fun HealthMonitorGrid(
     onOpenSpo2Popout: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val deepMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
-    val remMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
-    val totalSleep = if (isToday) live.sleepBlocks.size * 15 else selectedPoint.sleepMinutes
-    val lightMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } } else (totalSleep - deepMin - remMin).coerceAtLeast(0)
+    val overnightSleepBlocks = remember(live.sleepBlocks) { JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks) }
+    val deepMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
+    val remMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
+    val totalSleep = if (isToday) overnightSleepBlocks.size * 15 else selectedPoint.sleepMinutes
+    val lightMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } } else (totalSleep - deepMin - remMin).coerceAtLeast(0)
     val displaySteps = if (isToday) live.steps else selectedPoint.steps
     val displayActiveCals = if (isToday) {
         CalorieCalculator.estimateDailyActiveCalories(
@@ -1881,7 +1886,7 @@ private fun SevenDayTrendsCard(
         val prevToday = map[todayIso]
         map[todayIso] = DailyTrendPoint(
             dateIso = todayIso,
-            sleepMinutes = maxOf(live.sleepBlocks.size * 15, prevToday?.sleepMinutes ?: 0),
+            sleepMinutes = maxOf(JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15, prevToday?.sleepMinutes ?: 0),
             readinessScore = recovery.readinessScore ?: (prevToday?.readinessScore ?: 0),
             rhrBpm = recovery.rhrBpm ?: (prevToday?.rhrBpm ?: 0),
             strainScore = maxOf(recovery.strainScore, prevToday?.strainScore ?: 0),
@@ -3447,11 +3452,12 @@ private fun HrZonesAndSleepDebtCard(
 
     val goalMin = settings.sleepGoalMinutes.coerceIn(300, 600)
     val recentSleep = trends.takeLast(7).map { it.sleepMinutes }.filter { it > 0 }
-    val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else (live.sleepBlocks.size * 15)
+    val todayOvernightMin = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15
+    val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else todayOvernightMin
     val debtMin = if (recentSleep.isNotEmpty()) {
         recentSleep.sumOf { (goalMin - it).coerceAtLeast(0) }
-    } else if (live.sleepBlocks.isNotEmpty()) {
-        (goalMin - live.sleepBlocks.size * 15).coerceAtLeast(0)
+    } else if (todayOvernightMin > 0) {
+        (goalMin - todayOvernightMin).coerceAtLeast(0)
     } else 0
 
     BevelCard(modifier = Modifier.clickable(onClick = onClick), contentPadding = PaddingValues(15.dp)) {

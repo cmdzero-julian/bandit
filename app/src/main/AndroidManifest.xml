@@ -95,5 +95,41 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".widget.BanditOverviewWidgetProvider"
+            android:exported="true"
+            android:label="Bandit Overview (4×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bandit_overview" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.BanditVitalsWidgetProvider"
+            android:exported="true"
+            android:label="Bandit Vitals (2×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bandit_vitals" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.BanditStripWidgetProvider"
+            android:exported="true"
+            android:label="Bandit Strip (4×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bandit_strip" />
+        </receiver>
     </application>
 </manifest>

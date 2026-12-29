@@ -72,8 +72,52 @@ object JRingProtocol {
         this[1] = if (start) 0x01 else 0x00
     }
 
-    /** 0x10: Query sleep timeline / history (triggers 0x10 step blocks & 0x11 sleep blocks) */
-    fun sleepHistoryQueryPacket(): ByteArray = emptyPacket(0x10)
+    /**
+     * 0x10: Query sleep timeline / history (triggers 0x10 step blocks & 0x11 sleep blocks).
+     * Passing dayOffset = 1 requests yesterday's ring buffer so pre-midnight sleep (e.g. 22:00–23:59)
+     * is pulled and bridged into today's overnight sleep session.
+     */
+    fun sleepHistoryQueryPacket(dayOffset: Int = 0): ByteArray = emptyPacket(0x10).apply {
+        this[1] = dayOffset.coerceIn(0, 7).toByte()
+    }
+
+    /**
+     * Groups 15-minute 0x11 sleep blocks into continuous overnight sessions (splitting on >2h gaps)
+     * and returns the overnight session belonging to [targetDate] — including pre-midnight blocks
+     * from the evening before (18:00–23:59) bridged cleanly into [targetDate].
+     * Prevents multi-night stacking while keeping full pre-midnight + post-midnight sleep intact.
+     */
+    fun overnightSleepBlocksForDate(
+        blocks: List<DecodedPacket.SleepBlock>,
+        targetDate: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<DecodedPacket.SleepBlock> {
+        if (blocks.isEmpty()) return emptyList()
+        val sorted = blocks.distinctBy { it.ringEpochSec }.sortedBy { it.ringEpochSec }
+        val sessions = mutableListOf<MutableList<DecodedPacket.SleepBlock>>()
+        for (block in sorted) {
+            val prev = sessions.lastOrNull()?.lastOrNull()
+            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 7200L) {
+                sessions += mutableListOf(block)
+            } else {
+                sessions.last() += block
+            }
+        }
+        // Prefer a session whose wake-up (end) falls on targetDate
+        val matchingToday = sessions.filter { sess ->
+            val endInst = ringLocalEpochToInstant(sess.last().ringEpochSec + 900L, zone)
+            val endDate = endInst.atZone(zone).toLocalDate()
+            val startInst = ringLocalEpochToInstant(sess.first().ringEpochSec, zone)
+            val startZdt = startInst.atZone(zone)
+            endDate == targetDate ||
+                (startZdt.toLocalDate() == targetDate.minusDays(1) && startZdt.hour >= 18 && endDate == targetDate.minusDays(1) && targetDate == LocalDate.now(zone))
+        }
+        if (matchingToday.isNotEmpty()) {
+            // If multiple sessions ended on targetDate (e.g. a split night), return the longest main overnight session
+            return matchingToday.maxByOrNull { it.size } ?: emptyList()
+        }
+        return emptyList()
+    }
 
     /** 0x16: Query stored periodic HR history */
     fun hrHistoryQueryPacket(): ByteArray = emptyPacket(0x16)

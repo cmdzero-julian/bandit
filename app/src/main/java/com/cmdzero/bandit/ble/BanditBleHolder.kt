@@ -12,6 +12,8 @@ object BanditBleHolder {
     @Volatile
     private var instance: BanditBleManager? = null
 
+    fun peek(): BanditBleManager? = instance
+
     fun get(context: Context): BanditBleManager {
         return instance ?: synchronized(this) {
             instance ?: BanditBleManager(context.applicationContext).also { instance = it }
