@@ -2511,7 +2511,7 @@ private fun GoogleSyncScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("Open Fit", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                            Text("Open Health", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
                         }
                         Box(
                             modifier = Modifier

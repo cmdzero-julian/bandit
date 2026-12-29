@@ -381,7 +381,7 @@ class HealthConnectManager(private val context: Context) {
                         endTime = recordEnd,
                         endZoneOffset = eOffset,
                         samples = bucketSamples,
-                        metadata = Metadata(
+                        metadata = Metadata.autoRecorded(
                             device = ringDevice,
                             clientRecordId = "bandit-hr-h-$hourBucket",
                             clientRecordVersion = versionNow
@@ -406,7 +406,7 @@ class HealthConnectManager(private val context: Context) {
                 time = now,
                 zoneOffset = offset,
                 beatsPerMinute = rhr.toLong(),
-                metadata = Metadata(
+                metadata = Metadata.autoRecorded(
                     device = ringDevice,
                     clientRecordId = "bandit-rhr-$today",
                     clientRecordVersion = versionNow
@@ -423,8 +423,10 @@ class HealthConnectManager(private val context: Context) {
                 time = now,
                 zoneOffset = offset,
                 percentage = Percentage(data.spo2Percent.toDouble()),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), 
-                    clientRecordId = "bandit-spo2-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}"
+                metadata = Metadata.autoRecorded(
+                    device = ringDevice,
+                    clientRecordId = "bandit-spo2-${now.truncatedTo(ChronoUnit.MINUTES).epochSecond}",
+                    clientRecordVersion = versionNow
                 )
             )
             parts += "SpO₂ (${data.spo2Percent}%)"
@@ -440,7 +442,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 count = data.steps.toLong(),
-                metadata = Metadata(device = ringDevice, clientRecordId = "bandit-steps-$today", clientRecordVersion = versionNow)
+                metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-steps-$today", clientRecordVersion = versionNow)
             )
             parts += "Steps (${data.steps})"
 
@@ -458,7 +460,7 @@ class HealthConnectManager(private val context: Context) {
                     endTime = now,
                     endZoneOffset = offset,
                     distance = Length.meters(syncedDistMeters.toDouble()),
-                    metadata = Metadata(device = ringDevice, clientRecordId = "bandit-dist-$today", clientRecordVersion = versionNow)
+                    metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-dist-$today", clientRecordVersion = versionNow)
                 )
             }
         }
@@ -482,7 +484,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = now,
                 endZoneOffset = offset,
                 energy = Energy.kilocalories(effectiveActiveCals.toDouble()),
-                metadata = Metadata(device = ringDevice, clientRecordId = "bandit-kcal-$today", clientRecordVersion = versionNow)
+                metadata = Metadata.autoRecorded(device = ringDevice, clientRecordId = "bandit-kcal-$today", clientRecordVersion = versionNow)
             )
             parts += "Active kcal ($effectiveActiveCals)"
         }
@@ -510,9 +512,10 @@ class HealthConnectManager(private val context: Context) {
                     zoneOffset = offset,
                     vo2MillilitersPerMinuteKilogram = estVo2,
                     measurementMethod = Vo2MaxRecord.MEASUREMENT_METHOD_HEART_RATE_RATIO,
-                    metadata = Metadata(
-                        device = Device(type = Device.TYPE_RING),
-                        clientRecordId = "bandit-vo2max-$today"
+                    metadata = Metadata.autoRecorded(
+                        device = ringDevice,
+                        clientRecordId = "bandit-vo2max-$today",
+                        clientRecordVersion = versionNow
                     )
                 )
                 parts += "VO₂ Max ($estVo2)"
@@ -534,9 +537,10 @@ class HealthConnectManager(private val context: Context) {
                 diastolic = Pressure.millimetersOfMercury(diaBp.toDouble()),
                 bodyPosition = BloodPressureRecord.BODY_POSITION_SITTING_DOWN,
                 measurementLocation = BloodPressureRecord.MEASUREMENT_LOCATION_LEFT_WRIST,
-                metadata = Metadata(
-                    device = Device(type = Device.TYPE_RING),
-                    clientRecordId = "bandit-bp-$today"
+                metadata = Metadata.autoRecorded(
+                    device = ringDevice,
+                    clientRecordId = "bandit-bp-$today",
+                    clientRecordVersion = versionNow
                 )
             )
             parts += "Est. BP ($sysBp/$diaBp)"
@@ -551,7 +555,7 @@ class HealthConnectManager(private val context: Context) {
                     time = now,
                     zoneOffset = offset,
                     weight = Mass.kilograms(options.profileWeightKg.toDouble()),
-                    metadata = Metadata(clientRecordId = "bandit-weight-$today")
+                    metadata = Metadata.manualEntry(clientRecordId = "bandit-weight-$today", clientRecordVersion = versionNow)
                 )
                 parts += "Weight (${options.profileWeightKg} kg)"
             }
@@ -562,7 +566,7 @@ class HealthConnectManager(private val context: Context) {
                     time = now,
                     zoneOffset = offset,
                     height = Length.meters(options.profileHeightCm / 100.0),
-                    metadata = Metadata(clientRecordId = "bandit-height-$today")
+                    metadata = Metadata.manualEntry(clientRecordId = "bandit-height-$today", clientRecordVersion = versionNow)
                 )
                 parts += "Height (${options.profileHeightCm} cm)"
             }
@@ -583,7 +587,7 @@ class HealthConnectManager(private val context: Context) {
                     time = now,
                     zoneOffset = offset,
                     basalMetabolicRate = Power.kilocaloriesPerDay(bmr.toDouble()),
-                    metadata = Metadata(clientRecordId = "bandit-bmr-$today")
+                    metadata = Metadata.manualEntry(clientRecordId = "bandit-bmr-$today", clientRecordVersion = versionNow)
                 )
                 parts += "BMR ($bmr kcal/d)"
             }
@@ -789,7 +793,7 @@ class HealthConnectManager(private val context: Context) {
                 endZoneOffset = endOffset,
                 exerciseType = exerciseType,
                 title = "$sportTitle (Bandit)",
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = sessionId)
+                metadata = Metadata.activelyRecorded(device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"), clientRecordId = sessionId)
             )
         )
 
@@ -800,7 +804,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = safeEnd,
                 endZoneOffset = endOffset,
                 distance = Length.meters(deltaDistanceMeters.toDouble()),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-dist")
+                metadata = Metadata.activelyRecorded(device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"), clientRecordId = "$sessionId-dist")
             )
         }
 
@@ -811,7 +815,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = safeEnd,
                 endZoneOffset = endOffset,
                 energy = Energy.kilocalories(deltaCalories.toDouble()),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-kcal")
+                metadata = Metadata.activelyRecorded(device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"), clientRecordId = "$sessionId-kcal")
             )
         }
 
@@ -822,7 +826,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = safeEnd,
                 endZoneOffset = endOffset,
                 samples = hrSamples.map { (t, bpm) -> HeartRateRecord.Sample(time = t, beatsPerMinute = bpm.toLong()) },
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-hr")
+                metadata = Metadata.activelyRecorded(device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"), clientRecordId = "$sessionId-hr")
             )
         }
 
@@ -836,7 +840,7 @@ class HealthConnectManager(private val context: Context) {
                 endTime = safeEnd,
                 endZoneOffset = endOffset,
                 samples = listOf(StepsCadenceRecord.Sample(time = midTime, rate = avgCadenceSpm)),
-                metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "$sessionId-cadence")
+                metadata = Metadata.activelyRecorded(device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"), clientRecordId = "$sessionId-cadence")
             )
         }
 
@@ -916,9 +920,10 @@ class HealthConnectManager(private val context: Context) {
                 endZoneOffset = endOffset,
                 title = "Anko Ring Sleep",
                 stages = stages,
-                metadata = Metadata(
-                    device = Device(type = Device.TYPE_RING),
-                    clientRecordId = "bandit-sleep-$sessionDay-${sessionStart.epochSecond}"
+                metadata = Metadata.autoRecorded(
+                    device = Device(type = Device.TYPE_RING, manufacturer = "Anko", model = "Smart Ring"),
+                    clientRecordId = "bandit-sleep-$sessionDay-${sessionStart.epochSecond}",
+                    clientRecordVersion = sessionEnd.epochSecond
                 )
             )
         }
