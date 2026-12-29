@@ -56,12 +56,21 @@ data class HealthSyncOptions(
     val profileAge: Int = 30,
     val profileWeightKg: Int = 75,
     val profileHeightCm: Int = 175,
-    val profileSex: String = "M"
+    val profileSex: String = "M",
+    val calibratedStrideMeters: Float = 0f
 )
 
 data class HealthSyncResult(
     val success: Boolean,
     val recordsWritten: Int,
+    val summary: String
+)
+
+data class StrideCalibrationResult(
+    val success: Boolean,
+    val strideMeters: Float = 0f,
+    val sampleCount: Int = 0,
+    val totalGpsKm: Double = 0.0,
     val summary: String
 )
 
@@ -106,7 +115,9 @@ class HealthConnectManager(private val context: Context) {
         HealthPermission.getWritePermission(HeightRecord::class),
         HealthPermission.getWritePermission(BasalMetabolicRateRecord::class),
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-        HealthPermission.getReadPermission(HeartRateRecord::class)
+        HealthPermission.getReadPermission(HeartRateRecord::class),
+        HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class)
     )
 
     fun isAvailable(): Boolean {
@@ -422,7 +433,12 @@ class HealthConnectManager(private val context: Context) {
             )
             parts += "Steps (${data.steps})"
 
-            if (data.distanceMeters > 0 &&
+            val syncedDistMeters = if (options.calibratedStrideMeters in 0.45f..1.45f && data.steps > 0) {
+                (data.steps * options.calibratedStrideMeters).roundToInt()
+            } else {
+                data.distanceMeters
+            }
+            if (syncedDistMeters > 0 &&
                 granted.contains(HealthPermission.getWritePermission(DistanceRecord::class))
             ) {
                 records += DistanceRecord(
@@ -430,7 +446,7 @@ class HealthConnectManager(private val context: Context) {
                     startZoneOffset = offset,
                     endTime = now,
                     endZoneOffset = offset,
-                    distance = Length.meters(data.distanceMeters.toDouble()),
+                    distance = Length.meters(syncedDistMeters.toDouble()),
                     metadata = Metadata(device = Device(type = Device.TYPE_RING), clientRecordId = "bandit-dist-$today")
                 )
             }
@@ -578,6 +594,157 @@ class HealthConnectManager(private val context: Context) {
         }
     }
 
+
+    /**
+     * Calibrates the ring's steps-to-distance stride length (meters/step) using GPS DistanceRecord
+     * sessions imported via Health Connect (e.g. Google Fit or Strava synced to Google Fit).
+     * Pairs each external foot-based workout's GPS distance with ring 15m step blocks in the same
+     * window (falling back to Health Connect StepsRecord when ring blocks don't cover older dates).
+     */
+    suspend fun calibrateStrideFromWorkouts(
+        ringStepBlocks: List<DecodedPacket.StepBlock>,
+        lookbackDays: Long = 90
+    ): StrideCalibrationResult {
+        val client = clientOrNull()
+            ?: return StrideCalibrationResult(false, summary = "Health Connect not available")
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+        val hasExercise = granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
+        val hasDist = granted.contains(HealthPermission.getReadPermission(DistanceRecord::class))
+        if (!hasExercise || !hasDist) {
+            return StrideCalibrationResult(false, summary = "Grant Health Connect Distance & Exercise read access first")
+        }
+
+        val now = Instant.now()
+        val since = now.minus(lookbackDays, ChronoUnit.DAYS)
+        val zone = ZoneId.systemDefault()
+
+        val footTypes = setOf(
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
+            ExerciseSessionRecord.EXERCISE_TYPE_WALKING,
+            ExerciseSessionRecord.EXERCISE_TYPE_HIKING,
+            ExerciseSessionRecord.EXERCISE_TYPE_SOCCER,
+            ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL,
+            ExerciseSessionRecord.EXERCISE_TYPE_TENNIS
+        )
+
+        val sessions = runCatching {
+            client.readRecords(
+                ReadRecordsRequest(
+                    recordType = ExerciseSessionRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(since, now)
+                )
+            ).records
+        }.getOrDefault(emptyList()).filter { rec ->
+            rec.metadata.dataOrigin.packageName != "com.cmdzero.bandit" &&
+                rec.exerciseType in footTypes &&
+                rec.endTime.isAfter(rec.startTime.plusSeconds(120))
+        }
+
+        if (sessions.isEmpty()) {
+            return StrideCalibrationResult(false, summary = "No external GPS runs/walks found in last ${lookbackDays}d")
+        }
+
+        val distRecords = runCatching {
+            client.readRecords(
+                ReadRecordsRequest(
+                    recordType = DistanceRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(since, now)
+                )
+            ).records
+        }.getOrDefault(emptyList()).filter { it.metadata.dataOrigin.packageName != "com.cmdzero.bandit" }
+
+        val hcStepRecords = if (granted.contains(HealthPermission.getReadPermission(StepsRecord::class))) {
+            runCatching {
+                client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = StepsRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(since, now)
+                    )
+                ).records
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        // Precompute ring 15m step blocks as (startSec, endSec, steps)
+        val ringIntervals = ringStepBlocks.map { b ->
+            val st = JRingProtocol.ringLocalEpochToInstant(b.ringEpochSec, zone).epochSecond
+            Triple(st, st + 900L, b.steps)
+        }
+
+        var weightedMeters = 0.0
+        var totalMatchedSteps = 0.0
+        var validSessions = 0
+        var ringMatchedSessions = 0
+
+        for (sess in sessions) {
+            val sStart = sess.startTime.epochSecond
+            val sEnd = sess.endTime.epochSecond
+            val gpsMeters = distRecords
+                .filter { r -> r.endTime.epochSecond > sStart && r.startTime.epochSecond < sEnd }
+                .sumOf { r ->
+                    val rStart = r.startTime.epochSecond
+                    val rEnd = r.endTime.epochSecond.coerceAtLeast(rStart + 1L)
+                    val overlap = (minOf(rEnd, sEnd) - maxOf(rStart, sStart)).coerceAtLeast(0L)
+                    val frac = overlap.toDouble() / (rEnd - rStart).toDouble()
+                    r.distance.inMeters * frac
+                }
+            if (gpsMeters < 400.0) continue
+
+            // Prefer Bandit ring's own 15m step blocks overlapping the workout for direct ring-to-GPS calibration
+            val ringSteps = ringIntervals.sumOf { (bStart, bEnd, stp) ->
+                val overlap = (minOf(bEnd, sEnd) - maxOf(bStart, sStart)).coerceAtLeast(0L)
+                if (overlap > 0L) (stp * (overlap.toDouble() / 900.0)) else 0.0
+            }
+
+            val usedRing = ringSteps >= 300.0
+            val matchedSteps = if (usedRing) {
+                ringSteps
+            } else {
+                hcStepRecords
+                    .filter { r -> r.endTime.epochSecond > sStart && r.startTime.epochSecond < sEnd }
+                    .sumOf { r ->
+                        val rStart = r.startTime.epochSecond
+                        val rEnd = r.endTime.epochSecond.coerceAtLeast(rStart + 1L)
+                        val overlap = (minOf(rEnd, sEnd) - maxOf(rStart, sStart)).coerceAtLeast(0L)
+                        val frac = overlap.toDouble() / (rEnd - rStart).toDouble()
+                        r.count.toDouble() * frac
+                    }
+            }
+
+            if (matchedSteps < 300.0) continue
+            val impliedStride = gpsMeters / matchedSteps
+            if (impliedStride in 0.45..1.45) {
+                weightedMeters += gpsMeters
+                totalMatchedSteps += matchedSteps
+                validSessions++
+                if (usedRing) ringMatchedSessions++
+            }
+        }
+
+        if (validSessions == 0 || totalMatchedSteps <= 0.0) {
+            return StrideCalibrationResult(false, summary = "No GPS runs with matching step data found yet")
+        }
+
+        val calStride = (weightedMeters / totalMatchedSteps).toFloat().coerceIn(0.45f, 1.45f)
+        val totalKm = weightedMeters / 1000.0
+        val srcNote = if (ringMatchedSessions > 0) "ring+GPS" else "Fit/Strava GPS"
+        val summary = String.format(
+            "%.2f m/step · %d %s workout%s (%.1f km)",
+            calStride,
+            validSessions,
+            srcNote,
+            if (validSessions == 1) "" else "s",
+            totalKm
+        )
+        return StrideCalibrationResult(
+            success = true,
+            strideMeters = calStride,
+            sampleCount = validSessions,
+            totalGpsKm = totalKm,
+            summary = summary
+        )
+    }
 
     suspend fun writeWorkoutSession(
         sportTitle: String,

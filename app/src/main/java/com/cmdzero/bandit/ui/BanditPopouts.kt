@@ -1161,7 +1161,7 @@ fun ActivityDetailPopout(
         settings.profileHeightCm,
         settings.profileSex
     )
-    val distMeters = if (isToday) live.distanceMeters else (steps * 0.72).toInt()
+    val distMeters = settings.effectiveDistanceMeters(steps, if (isToday) live.distanceMeters else 0)
     val distLabel = if (settings.metricUnits) {
         String.format("%.2f km", distMeters / 1000f)
     } else {

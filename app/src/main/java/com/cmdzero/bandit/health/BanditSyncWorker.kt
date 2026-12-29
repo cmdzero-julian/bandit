@@ -212,7 +212,8 @@ class BanditSyncWorker(
                         profileAge = settings.profileAge,
                         profileWeightKg = settings.profileWeightKg,
                         profileHeightCm = settings.profileHeightCm,
-                        profileSex = settings.profileSex
+                        profileSex = settings.profileSex,
+                        calibratedStrideMeters = settings.calibratedStrideMeters
                     )
                 )
                 if (syncRes.success) {

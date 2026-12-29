@@ -399,6 +399,29 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     lookbackDays = 14
                 )
                 _importedWorkouts.value = list
+                // Auto-calibrate ring steps-to-distance stride using GPS workouts from Fit/Strava (persisted permanently)
+                val cal = healthConnect.calibrateStrideFromWorkouts(
+                    ringStepBlocks = liveData.value.stepBlocks,
+                    lookbackDays = 90
+                )
+                if (cal.success) {
+                    val cur = settings.value
+                    val prevStride = cur.calibratedStrideMeters
+                    val prevSamples = cur.strideCalibrationSamples
+                    val (finalStride, finalSamples, finalLabel) = if (prevStride in 0.45f..1.45f && prevSamples > cal.sampleCount) {
+                        // Preserve lifetime accuracy even as older runs age out of the 90-day window
+                        val blended = ((prevStride * prevSamples) + (cal.strideMeters * cal.sampleCount)) / (prevSamples + cal.sampleCount)
+                        val totalSamples = (prevSamples + cal.sampleCount).coerceAtMost(999)
+                        Triple(
+                            blended.coerceIn(0.45f, 1.45f),
+                            totalSamples,
+                            String.format("%.2f m/step · permanent (%d GPS runs)", blended, totalSamples)
+                        )
+                    } else {
+                        Triple(cal.strideMeters, cal.sampleCount, cal.summary)
+                    }
+                    prefs.saveStrideCalibration(finalStride, finalSamples, finalLabel)
+                }
                 // Auto-populate HRR from most recent imported workout if dense HR was present
                 val bestHrr = list.firstOrNull { it.hrr1MinDrop != null }
                 if (bestHrr != null && bestHrr.hrr1MinDrop != null) {
@@ -435,6 +458,28 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 showToast("Grant Health Connect read access to import Fit workouts")
             }
             _isLoadingWorkouts.value = false
+        }
+    }
+
+    fun calibrateStrideFromGoogleFit() {
+        viewModelScope.launch {
+            val res = healthConnect.calibrateStrideFromWorkouts(
+                ringStepBlocks = liveData.value.stepBlocks,
+                lookbackDays = 90
+            )
+            if (res.success) {
+                prefs.saveStrideCalibration(res.strideMeters, res.sampleCount, res.summary)
+                showToast("Stride calibrated: ${res.summary}")
+            } else {
+                showToast(res.summary)
+            }
+        }
+    }
+
+    fun resetStrideCalibration() {
+        viewModelScope.launch {
+            prefs.resetStrideCalibration()
+            showToast("Reset to ring default stride")
         }
     }
 
@@ -525,7 +570,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     profileAge = s.profileAge,
                     profileWeightKg = s.profileWeightKg,
                     profileHeightCm = s.profileHeightCm,
-                    profileSex = s.profileSex
+                    profileSex = s.profileSex,
+                    calibratedStrideMeters = s.calibratedStrideMeters
                 )
             )
             _isSyncing.value = false
@@ -665,7 +711,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             val endInstant = Instant.now()
             val d = liveData.value
             val deltaSteps = (d.steps - s.activeWorkoutStartSteps).coerceAtLeast(0)
-            val deltaDist = (d.distanceMeters - s.activeWorkoutStartDist).coerceAtLeast(0)
+            val rawDeltaDist = (d.distanceMeters - s.activeWorkoutStartDist).coerceAtLeast(0)
+            val deltaDist = if (sport.trackSteps && deltaSteps > 0 && s.calibratedStrideMeters in 0.45f..1.45f) {
+                s.effectiveDistanceMeters(deltaSteps, rawDeltaDist)
+            } else rawDeltaDist
             val deltaCals = (d.calories - s.activeWorkoutStartCals).coerceAtLeast(0)
             val windowHrs = buildWindowHrSamples(d, startInstant, endInstant, s.autoHrIntervalMinutes)
             val durationMin = ((endInstant.epochSecond - startInstant.epochSecond).coerceAtLeast(60L)) / 60.0
@@ -775,7 +824,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             val startSec = nowSec - startMinutesAgo * 60L
             val endSec = (startSec + durationMinutes * 60L).coerceAtMost(nowSec)
             val snaps = BanditPreferences.parseSnapshots(settings.value.snapshotsCsv)
-            val (dSteps, dDist, dCals) = estimatePastWindowDelta(startMinutesAgo, durationMinutes)
+            val (dSteps, rawPastDist, dCals) = estimatePastWindowDelta(startMinutesAgo, durationMinutes)
+            val dDist = if (sport.trackSteps && dSteps > 0 && settings.value.calibratedStrideMeters in 0.45f..1.45f) {
+                settings.value.effectiveDistanceMeters(dSteps, rawPastDist)
+            } else rawPastDist
             val snapHrs = snaps
                 .filter { it.epochSec in (startSec - 1800L)..(endSec + 1800L) && it.heartRateBpm != null }
                 .map { Instant.ofEpochSecond(it.epochSec.coerceIn(startSec, endSec)) to it.heartRateBpm!! }

@@ -42,6 +42,8 @@
     <!-- Read-only import of Google Fit / Health Connect workouts & HR (never written back, zero duplicates) -->
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
@@ -99,7 +101,7 @@
         <receiver
             android:name=".widget.BanditOverviewWidgetProvider"
             android:exported="true"
-            android:label="Bandit Overview (4×2)">
+            android:label="@string/widget_overview_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -111,7 +113,7 @@
         <receiver
             android:name=".widget.BanditVitalsWidgetProvider"
             android:exported="true"
-            android:label="Bandit Vitals (2×2)">
+            android:label="@string/widget_vitals_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -123,7 +125,7 @@
         <receiver
             android:name=".widget.BanditStripWidgetProvider"
             android:exported="true"
-            android:label="Bandit Strip (4×1)">
+            android:label="@string/widget_strip_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

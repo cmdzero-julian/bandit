@@ -3,6 +3,7 @@ package com.cmdzero.bandit.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -111,8 +112,18 @@ data class BanditSettings(
     val profileAge: Int = 30,
     val profileWeightKg: Int = 75,
     val profileHeightCm: Int = 175,
-    val profileSex: String = "M"
+    val profileSex: String = "M",
+    val calibratedStrideMeters: Float = 0f,
+    val strideCalibrationSamples: Int = 0,
+    val strideCalibrationLabel: String = ""
 ) {
+    fun effectiveDistanceMeters(steps: Int, ringDistanceMeters: Int): Int {
+        if (calibratedStrideMeters in 0.45f..1.45f && steps > 0) {
+            return kotlin.math.round(steps * calibratedStrideMeters).toInt()
+        }
+        return if (ringDistanceMeters > 0) ringDistanceMeters else (steps * 0.72f).toInt()
+    }
+
     fun displayRingName(): String =
         customRingName?.trim()?.takeIf { it.isNotEmpty() }
             ?: savedRingName?.trim()?.takeIf { it.isNotEmpty() }
@@ -189,6 +200,9 @@ class BanditPreferences(private val context: Context) {
         val PROFILE_WEIGHT_KG = intPreferencesKey("profile_weight_kg")
         val PROFILE_HEIGHT_CM = intPreferencesKey("profile_height_cm")
         val PROFILE_SEX = stringPreferencesKey("profile_sex")
+        val CALIBRATED_STRIDE_M = floatPreferencesKey("calibrated_stride_m")
+        val STRIDE_CAL_SAMPLES = intPreferencesKey("stride_cal_samples")
+        val STRIDE_CAL_LABEL = stringPreferencesKey("stride_cal_label")
     }
 
     val settingsFlow: Flow<BanditSettings> = context.dataStore.data.map { p ->
@@ -260,7 +274,10 @@ class BanditPreferences(private val context: Context) {
             profileAge = p[Keys.PROFILE_AGE] ?: 30,
             profileWeightKg = p[Keys.PROFILE_WEIGHT_KG] ?: 75,
             profileHeightCm = p[Keys.PROFILE_HEIGHT_CM] ?: 175,
-            profileSex = p[Keys.PROFILE_SEX] ?: "M"
+            profileSex = p[Keys.PROFILE_SEX] ?: "M",
+            calibratedStrideMeters = p[Keys.CALIBRATED_STRIDE_M] ?: 0f,
+            strideCalibrationSamples = p[Keys.STRIDE_CAL_SAMPLES] ?: 0,
+            strideCalibrationLabel = p[Keys.STRIDE_CAL_LABEL] ?: ""
         )
     }
 
@@ -268,6 +285,22 @@ class BanditPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.RING_ADDRESS] = address
             it[Keys.RING_NAME] = name
+        }
+    }
+
+    suspend fun saveStrideCalibration(strideMeters: Float, samples: Int, label: String) {
+        context.dataStore.edit {
+            it[Keys.CALIBRATED_STRIDE_M] = strideMeters.coerceIn(0.45f, 1.45f)
+            it[Keys.STRIDE_CAL_SAMPLES] = samples.coerceAtLeast(1)
+            it[Keys.STRIDE_CAL_LABEL] = label
+        }
+    }
+
+    suspend fun resetStrideCalibration() {
+        context.dataStore.edit {
+            it.remove(Keys.CALIBRATED_STRIDE_M)
+            it.remove(Keys.STRIDE_CAL_SAMPLES)
+            it.remove(Keys.STRIDE_CAL_LABEL)
         }
     }
 

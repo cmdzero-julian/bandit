@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Bandit</string>
+    <string name="widget_overview_label">Bandit Overview (4×2)</string>
+    <string name="widget_overview_desc">Terminal dot-matrix rings for Strain, Recovery, and Sleep plus live HR, SpO₂, and steps.</string>
+    <string name="widget_vitals_label">Bandit Vitals (2×2)</string>
+    <string name="widget_vitals_desc">Compact 2×2 terminal vitals grid for HR, SpO₂, Sleep, Recovery, and dot-matrix step progress.</string>
+    <string name="widget_strip_label">Bandit Strip (4×1)</string>
+    <string name="widget_strip_desc">Slim 4×1 terminal readout for steps, HR, sleep, and ring battery with dot-matrix progress bar.</string>
 </resources>

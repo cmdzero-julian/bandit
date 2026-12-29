@@ -21,6 +21,19 @@ enum class BanditWidgetKind(val defaultW: Int, val defaultH: Int) {
 }
 
 object BanditWidgetUpdater {
+    fun requestPinWidget(context: Context, kind: BanditWidgetKind): Boolean {
+        val mgr = AppWidgetManager.getInstance(context)
+        if (!mgr.isRequestPinAppWidgetSupported) return false
+        val cls = when (kind) {
+            BanditWidgetKind.OVERVIEW -> BanditOverviewWidgetProvider::class.java
+            BanditWidgetKind.VITALS -> BanditVitalsWidgetProvider::class.java
+            BanditWidgetKind.STRIP -> BanditStripWidgetProvider::class.java
+        }
+        return runCatching {
+            mgr.requestPinAppWidget(ComponentName(context, cls), null, null)
+        }.getOrDefault(false)
+    }
+
     fun refreshAll(context: Context) {
         val mgr = AppWidgetManager.getInstance(context)
         listOf(

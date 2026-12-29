@@ -101,6 +101,8 @@ import com.cmdzero.bandit.data.DailyTrendPoint
 import com.cmdzero.bandit.health.BanditHealthAnalytics
 import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.health.ExternalWorkoutSession
+import com.cmdzero.bandit.widget.BanditWidgetKind
+import com.cmdzero.bandit.widget.BanditWidgetUpdater
 import com.cmdzero.bandit.health.FullHealthAnalytics
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
@@ -380,6 +382,12 @@ fun BanditApp(
                                 onUpdateBodyProfile = { age, w, h, sex -> viewModel.setBodyProfile(age, w, h, sex) },
                                 onToggleAlert = { key, on -> viewModel.setAlertToggle(key, on) },
                                 onChangeHrThresholds = { hi, lo -> viewModel.setHrThresholds(hi, lo) },
+                                onCalibrateStride = { viewModel.calibrateStrideFromGoogleFit() },
+                                onResetStride = { viewModel.resetStrideCalibration() },
+                                onPinWidget = { kind ->
+                                    val ok = BanditWidgetUpdater.requestPinWidget(viewModel.getApplication(), kind)
+                                    if (!ok) viewModel.showToast("Add Bandit widgets from your launcher's widget picker")
+                                },
                                 onToast = { viewModel.showToast(it) }
                             )
                         }
@@ -1107,7 +1115,8 @@ private fun SportSessionCard(
                             val activeSport = runCatching { SportOption.valueOf(activeSportName!!) }.getOrDefault(SportOption.FUTSAL)
                             val mins = ((Instant.now().epochSecond - settings.activeWorkoutStartEpoch).coerceAtLeast(0) / 60)
                             val dSteps = (live.steps - settings.activeWorkoutStartSteps).coerceAtLeast(0)
-                            val dDist = (live.distanceMeters - settings.activeWorkoutStartDist).coerceAtLeast(0)
+                            val rawDDist = (live.distanceMeters - settings.activeWorkoutStartDist).coerceAtLeast(0)
+                            val dDist = if (dSteps > 0 && settings.calibratedStrideMeters in 0.45f..1.45f) settings.effectiveDistanceMeters(dSteps, rawDDist) else rawDDist
                             val dCals = (live.calories - settings.activeWorkoutStartCals).coerceAtLeast(0)
                             val distStr = if (settings.metricUnits) String.format("%.2f km", dDist / 1000f) else String.format("%.2f mi", (dDist / 1000f) * 0.621371f)
                             val bits = mutableListOf("${mins}m elapsed")
@@ -1541,7 +1550,7 @@ private fun HealthMonitorGrid(
             sex = settings.profileSex
         )
     } else selectedPoint.calories
-    val displayDistMeters = if (isToday) live.distanceMeters else (displaySteps * 0.72).toInt()
+    val displayDistMeters = settings.effectiveDistanceMeters(displaySteps, if (isToday) live.distanceMeters else 0)
     val distStr = if (metricUnits) {
         String.format("%.2f km", displayDistMeters / 1000f)
     } else {
@@ -2639,6 +2648,9 @@ private fun RingSettingsScreen(
     onUpdateBodyProfile: (Int, Int, Int, String) -> Unit,
     onToggleAlert: (String, Boolean) -> Unit,
     onChangeHrThresholds: (Int, Int) -> Unit,
+    onCalibrateStride: () -> Unit,
+    onResetStride: () -> Unit,
+    onPinWidget: (BanditWidgetKind) -> Unit,
     onToast: (String) -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -3251,6 +3263,122 @@ private fun RingSettingsScreen(
                     HorizontalDivider(color = c.borderSubtle)
                     ToggleRow("Missed-Sync Watchdog", "Nudge if ring hasn't synced in 6+ hours", settings.missedSyncAlertEnabled) {
                         onToggleAlert("missed_sync", it)
+                    }
+                }
+            }
+
+            // GPS Stride Calibration (Google Fit / Strava)
+            BevelCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "GPS Stride Calibration",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = c.textPrimary
+                            )
+                            Text(
+                                text = if (settings.calibratedStrideMeters in 0.45f..1.45f) {
+                                    settings.strideCalibrationLabel.ifBlank {
+                                        String.format("%.2f m/step (GPS calibrated)", settings.calibratedStrideMeters)
+                                    }
+                                } else {
+                                    "Uses Google Fit / Strava GPS runs to calibrate ring steps → distance"
+                                },
+                                fontFamily = GeistMono,
+                                fontSize = 11.sp,
+                                color = if (settings.calibratedStrideMeters in 0.45f..1.45f) c.accentVitals else c.textSecondary
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.textPrimary)
+                                .clickable(onClick = onCalibrateStride)
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Calibrate from Fit / Strava",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = c.bgCanvas
+                            )
+                        }
+                        if (settings.calibratedStrideMeters in 0.45f..1.45f) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.bgPill)
+                                    .clickable(onClick = onResetStride)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Reset",
+                                    fontFamily = GeistSans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = c.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Home Screen Widgets (Direct Pinning)
+            BevelCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column {
+                        Text(
+                            "Home Screen Widgets",
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            "Pin RAD Weather terminal widgets directly to your launcher",
+                            fontFamily = GeistSans,
+                            fontSize = 12.sp,
+                            color = c.textSecondary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            BanditWidgetKind.OVERVIEW to "4×2 Rings",
+                            BanditWidgetKind.VITALS to "2×2 Vitals",
+                            BanditWidgetKind.STRIP to "4×1 Strip"
+                        ).forEach { (kind, label) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.bgPill)
+                                    .clickable { onPinWidget(kind) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    fontFamily = GeistMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = c.textPrimary
+                                )
+                            }
+                        }
                     }
                 }
             }
