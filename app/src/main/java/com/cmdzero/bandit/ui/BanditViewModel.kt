@@ -390,6 +390,31 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     lookbackDays = 14
                 )
                 _importedWorkouts.value = list
+                // Auto-populate HRR from most recent imported workout if dense HR was present
+                val bestHrr = list.firstOrNull { it.hrr1MinDrop != null }
+                if (bestHrr != null && bestHrr.hrr1MinDrop != null) {
+                    val label = bestHrr.endTime.atZone(ZoneId.systemDefault()).toLocalTime().format(shortTimeFmt)
+                    if (settings.value.lastHrrTimeLabel != label) {
+                        prefs.recordHrrResult(
+                            dropBpm = bestHrr.hrr1MinDrop,
+                            peakBpm = bestHrr.maxHrBpm ?: (bestHrr.avgHrBpm ?: 120),
+                            timeLabel = label
+                        )
+                    }
+                } else {
+                    // If an external workout (e.g. Google Fit) ended within the last 90s while ring is connected,
+                    // auto-trigger a 60s ring HRR cooldown scan
+                    val justEnded = list.firstOrNull {
+                        !it.isFromBandit &&
+                            (Instant.now().epochSecond - it.endTime.epochSecond) in 0L..90L
+                    }
+                    if (justEnded != null &&
+                        liveData.value.connectionState == ConnectionState.CONNECTED &&
+                        !_isMeasuringHrr.value
+                    ) {
+                        runHrrCooldownCheck(justEnded.maxHrBpm ?: liveData.value.heartRateBpm)
+                    }
+                }
                 if (showFeedback) {
                     val fitCount = list.count { !it.isFromBandit }
                     showToast(
@@ -480,7 +505,14 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     syncSleep = s.syncSleep,
                     syncSteps = s.syncSteps,
                     syncCalories = s.syncCalories,
+                    syncVo2Max = s.syncVo2Max,
+                    syncBloodPressure = s.syncBloodPressure,
+                    syncBodyProfile = s.syncBodyProfile,
+                    syncBmr = s.syncBmr,
                     hrIntervalMinutes = s.autoHrIntervalMinutes.coerceAtLeast(10),
+                    maxHrBpm = s.maxHrBpm,
+                    lastBpSystolic = s.lastBpSystolic,
+                    lastBpDiastolic = s.lastBpDiastolic,
                     profileAge = s.profileAge,
                     profileWeightKg = s.profileWeightKg,
                     profileHeightCm = s.profileHeightCm,
@@ -540,6 +572,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             bleManager.setSelfieGesture(enabled)
         }
         showToast("Wave-to-shutter ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setAutoSpo2Enabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setAutoSpo2Enabled(enabled) }
+        showToast(if (enabled) "Auto SpO₂ while still enabled" else "Auto SpO₂ disabled")
     }
 
     fun setAutoReconnect(enabled: Boolean) {

@@ -1,8 +1,19 @@
 package com.cmdzero.bandit.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,8 +41,10 @@ import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,9 +57,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -64,6 +82,7 @@ import com.cmdzero.bandit.ui.theme.LocalBanditColors
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 enum class TodayPopout { NONE, COMPARE, SLEEP, HEART_RATE, ACTIVITY }
 
@@ -80,20 +99,39 @@ fun DaySwitcherBar(
 ) {
     val c = LocalBanditColors.current
     val isToday = selectedDate == todayDate
-    val fmt = remember { DateTimeFormatter.ofPattern("MMMM d") }
-    val dateLabel = if (isToday) "Today, ${selectedDate.format(fmt)}" else selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
+    val fmt = remember { DateTimeFormatter.ofPattern("d MMM") }
+    val dateLabel = if (isToday) {
+        "TODAY // ${selectedDate.format(fmt).uppercase()}"
+    } else {
+        selectedDate.format(DateTimeFormatter.ofPattern("EEE // d MMM")).uppercase()
+    }
+
+    val spinAngle = if (isPullingRing) {
+        val transition = rememberInfiniteTransition(label = "dayPullSpin")
+        val a by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "spin"
+        )
+        a
+    } else 0f
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Date stepper pill
+        // Date stepper pill (terminal hairline frame)
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(c.bgCard)
+                .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -118,16 +156,18 @@ fun DaySwitcherBar(
             ) {
                 Text(
                     text = dateLabel,
-                    fontFamily = GeistSans,
+                    fontFamily = GeistMono,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
+                    fontSize = 12.sp,
+                    letterSpacing = 0.5.sp,
                     color = c.textPrimary
                 )
                 if (!isToday) {
                     Text(
-                        text = "Tap for Today",
-                        fontFamily = GeistSans,
-                        fontSize = 10.sp,
+                        text = "TAP FOR TODAY",
+                        fontFamily = GeistMono,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.5.sp,
                         color = c.accentGoogle
                     )
                 }
@@ -149,15 +189,16 @@ fun DaySwitcherBar(
         // Compare popout button
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(c.bgCard)
+                .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                 .clickable(onClick = onOpenCompare)
                 .padding(horizontal = 12.dp, vertical = 11.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Icon(Icons.Rounded.CompareArrows, contentDescription = "Compare days", tint = c.accentGoogle, modifier = Modifier.size(16.dp))
-                Text("Compare", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                Icon(Icons.Rounded.CompareArrows, contentDescription = "Compare days", tint = c.accentGoogle, modifier = Modifier.size(15.dp))
+                Text("DIFF", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.5.sp, color = c.textPrimary)
             }
         }
 
@@ -165,20 +206,28 @@ fun DaySwitcherBar(
         Box(
             modifier = Modifier
                 .size(42.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(if (isPullingRing) c.accentGoogle.copy(alpha = 0.2f) else c.bgCard)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (isPullingRing) c.accentVitals.copy(alpha = 0.18f) else c.bgCard)
+                .border(1.dp, if (isPullingRing) c.accentVitals else c.borderSubtle, RoundedCornerShape(16.dp))
                 .clickable(enabled = !isPullingRing, onClick = onPullRing),
             contentAlignment = Alignment.Center
         ) {
-            if (isPullingRing) {
-                Text("···", fontFamily = GeistMono, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accentGoogle)
-            } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh from ring (~6s)", tint = c.textPrimary, modifier = Modifier.size(18.dp))
-            }
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh from ring (~6s)",
+                tint = if (isPullingRing) c.accentVitals else c.textPrimary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = spinAngle }
+            )
         }
     }
 }
 
+/**
+ * 100% opaque terminal-framed detail sheet with smooth slide-up entrance animation,
+ * fixed header, scrollable body, and generous bottom clearance so content is never clipped.
+ */
 @Composable
 fun BanditBottomSheetPopout(
     title: String,
@@ -188,15 +237,22 @@ fun BanditBottomSheetPopout(
     content: @Composable () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val sheetBg = if (heroTint != null) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
+    val animProgress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "sheetSlideIn"
+    )
+
+    val topTintBrush = if (heroTint != null) {
         Brush.verticalGradient(
-            0.0f to heroTint.copy(alpha = if (c.isDark) 0.28f else 0.22f),
-            0.32f to c.bgCard,
-            1.0f to c.bgCard
+            0.0f to heroTint.copy(alpha = if (c.isDark) 0.16f else 0.11f),
+            0.28f to Color.Transparent,
+            1.0f to Color.Transparent
         )
-    } else {
-        Brush.verticalGradient(listOf(c.bgCard, c.bgCard))
-    }
+    } else null
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -205,61 +261,158 @@ fun BanditBottomSheetPopout(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(Color.Black.copy(alpha = 0.62f * animProgress))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss
-                ),
+                )
+                .statusBarsPadding(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(sheetBg)
+                    .fillMaxHeight(0.90f)
+                    .graphicsLayer {
+                        translationY = (1f - animProgress) * 90f
+                        alpha = animProgress.coerceIn(0.2f, 1f)
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {}
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = c.bgCard, // 100% opaque base — zero bleed-through
+                border = BorderStroke(1.dp, c.borderSubtle),
+                shadowElevation = 0.dp
             ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(c.textTertiary.copy(alpha = 0.4f))
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxSize()
+                        .background(c.bgCard)
+                        .then(if (topTintBrush != null) Modifier.background(topTintBrush) else Modifier)
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(title, fontFamily = GeistSans, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = c.textPrimary)
-                        Text(subtitle, fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
-                    }
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(c.bgPill.copy(alpha = 0.85f))
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .navigationBarsPadding()
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = c.textPrimary, modifier = Modifier.size(16.dp))
+                        // Fixed Header
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(c.textTertiary.copy(alpha = 0.45f))
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = title.uppercase(),
+                                        fontFamily = GeistMono,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp,
+                                        letterSpacing = 0.5.sp,
+                                        color = c.textPrimary
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        fontFamily = GeistSans,
+                                        fontSize = 12.sp,
+                                        color = c.textSecondary
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(c.bgPill)
+                                        .border(1.dp, c.borderSubtle, CircleShape)
+                                        .clickable(onClick = onDismiss),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = c.textPrimary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = c.borderSubtle)
+
+                        // Scrollable Body with generous bottom padding
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            content()
+                            Spacer(Modifier.height(28.dp))
+                        }
                     }
                 }
+            }
+        }
+    }
+}
 
-                content()
-                Spacer(Modifier.height(6.dp))
+@Composable
+private fun MetricExplainerCard(
+    title: String = "ABOUT THIS METRIC",
+    items: List<Pair<String, String>>
+) {
+    val c = LocalBanditColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.bgPill)
+            .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            fontFamily = GeistMono,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 10.sp,
+            letterSpacing = 0.8.sp,
+            color = c.textTertiary
+        )
+        items.forEachIndexed { idx, (label, desc) ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    fontFamily = GeistMono,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = c.textPrimary
+                )
+                Text(
+                    text = desc,
+                    fontFamily = GeistSans,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textSecondary
+                )
+            }
+            if (idx < items.lastIndex) {
+                HorizontalDivider(color = c.borderSubtle.copy(alpha = 0.6f))
             }
         }
     }
@@ -292,10 +445,11 @@ fun DayComparePopout(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(c.bgPill)
+                .border(1.dp, c.borderSubtle, RoundedCornerShape(14.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("prev" to "Previous Day", "avg" to "7-Day Average").forEach { (key, label) ->
+            listOf("prev" to "PREVIOUS DAY", "avg" to "7-DAY AVG").forEach { (key, label) ->
                 val active = mode == key
                 Box(
                     modifier = Modifier
@@ -308,9 +462,10 @@ fun DayComparePopout(
                 ) {
                     Text(
                         text = label,
-                        fontFamily = GeistSans,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp,
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.4.sp,
                         color = if (active) c.bgCanvas else c.textSecondary
                     )
                 }
@@ -323,6 +478,7 @@ fun DayComparePopout(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(c.bgPill)
+                    .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                     .padding(16.dp)
             ) {
                 Text(
@@ -373,19 +529,18 @@ private fun CompareMetricRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(c.bgPill)
+            .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = c.textPrimary)
+            Text(label.uppercase(), fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 0.5.sp, color = c.textPrimary)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(format(currentVal), fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.textPrimary)
                 Text(deltaText, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = deltaColor)
             }
         }
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.bgCard)) {
-            Box(Modifier.fillMaxWidth(curFrac).fillMaxHeight().clip(CircleShape).background(accent))
-        }
+        DotMatrixBar(progress = curFrac, color = accent, columns = 24, rows = 1, height = 7.dp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(c.bgCard)) {
                 Box(Modifier.fillMaxWidth(baseFrac).fillMaxHeight().clip(CircleShape).background(c.textTertiary.copy(alpha = 0.5f)))
@@ -394,6 +549,13 @@ private fun CompareMetricRow(
         }
     }
 }
+
+private data class SleepSegmentRow(
+    val startLabel: String,
+    val endLabel: String,
+    val stage: SleepStageSample,
+    val minutes: Int
+)
 
 @Composable
 fun SleepDetailPopout(
@@ -411,10 +573,42 @@ fun SleepDetailPopout(
     val lightMin = (totalMin - deepMin - remMin).coerceAtLeast(0)
     val goalPct = if (sleepGoalMinutes > 0) ((totalMin * 100f) / sleepGoalMinutes).toInt().coerceIn(0, 100) else 0
 
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    var selectedBlockIdx by remember { mutableStateOf<Int?>(null) }
+
+    val blockStages = remember(live.sleepBlocks) {
+        live.sleepBlocks.map { block ->
+            val dominant = when {
+                block.samples.count { it == SleepStageSample.DEEP } >= 6 -> SleepStageSample.DEEP
+                block.samples.count { it == SleepStageSample.REM } >= 6 -> SleepStageSample.REM
+                block.samples.count { it == SleepStageSample.LIGHT } >= 6 -> SleepStageSample.LIGHT
+                else -> SleepStageSample.AWAKE
+            }
+            val startZdt = JRingProtocol.ringLocalEpochToInstant(block.ringEpochSec, zone).atZone(zone)
+            val endZdt = startZdt.plusMinutes(15)
+            Triple(startZdt.format(timeFmt), endZdt.format(timeFmt), dominant)
+        }
+    }
+
+    // Merge consecutive identical 15m blocks into readable stage segments
+    val stageSegments = remember(blockStages) {
+        val out = mutableListOf<SleepSegmentRow>()
+        blockStages.forEach { (start, end, stage) ->
+            val last = out.lastOrNull()
+            if (last != null && last.stage == stage) {
+                out[out.lastIndex] = last.copy(endLabel = end, minutes = last.minutes + 15)
+            } else {
+                out += SleepSegmentRow(start, end, stage, 15)
+            }
+        }
+        out
+    }
+
     BanditBottomSheetPopout(
         title = "Sleep",
         subtitle = if (totalMin > 0) "Recorded overnight · ${sleepGoalMinutes / 60}h ${sleepGoalMinutes % 60}m target" else "Wear ring overnight to track sleep",
-        heroTint = Color(0xFF6366F1),
+        heroTint = c.accentSleep,
         onDismiss = onDismiss
     ) {
         if (totalMin > 0) {
@@ -426,7 +620,7 @@ fun SleepDetailPopout(
                     progress = goalPct / 100f,
                     startColor = Color(0xFF818CF8),
                     endColor = Color(0xFF4F46E5),
-                    size = 128.dp,
+                    size = 132.dp,
                     strokeWidth = 10.dp
                 )
             }
@@ -437,51 +631,66 @@ fun SleepDetailPopout(
                 StageStatTile("Light", "${lightMin}m", "${(lightMin * 100 / totalMin)}%", Color(0xFFA5B4FC), Modifier.weight(1f))
             }
 
-            if (isToday && live.sleepBlocks.isNotEmpty()) {
+            if (isToday && blockStages.isNotEmpty()) {
+                val activeSel = selectedBlockIdx?.takeIf { it in blockStages.indices }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Sleep Timeline", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("SLEEP TIMELINE", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                        Text(
+                            text = if (activeSel != null) {
+                                val (s, e, st) = blockStages[activeSel]
+                                val stName = when (st) {
+                                    SleepStageSample.DEEP -> "DEEP"
+                                    SleepStageSample.REM -> "~REM"
+                                    SleepStageSample.LIGHT -> "LIGHT"
+                                    SleepStageSample.AWAKE -> "AWAKE"
+                                }
+                                "$s–$e // $stName"
+                            } else "TAP BAR TO INSPECT",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            color = if (activeSel != null) c.accentSleep else c.textTertiary
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp),
+                            .height(60.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        live.sleepBlocks.forEach { block ->
-                            val dominant = when {
-                                block.samples.count { it == SleepStageSample.DEEP } >= 6 -> SleepStageSample.DEEP
-                                block.samples.count { it == SleepStageSample.REM } >= 6 -> SleepStageSample.REM
-                                block.samples.count { it == SleepStageSample.LIGHT } >= 6 -> SleepStageSample.LIGHT
-                                else -> SleepStageSample.AWAKE
-                            }
+                        blockStages.forEachIndexed { idx, (_, _, dominant) ->
                             val (hFrac, col) = when (dominant) {
                                 SleepStageSample.DEEP -> 1.0f to Color(0xFF6366F1)
                                 SleepStageSample.REM -> 0.72f to Color(0xFF38BDF8)
                                 SleepStageSample.LIGHT -> 0.48f to Color(0xFFA5B4FC)
-                                SleepStageSample.AWAKE -> 0.22f to c.accentActivity
+                                SleepStageSample.AWAKE -> 0.24f to c.accentActivity
                             }
+                            val isSel = activeSel == idx
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(hFrac)
-                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                    .background(col)
+                                    .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                    .background(if (activeSel == null || isSel) col else col.copy(alpha = 0.35f))
+                                    .clickable { selectedBlockIdx = if (isSel) null else idx }
                             )
                         }
                     }
-                    Text(
-                        text = "~REM is estimated from overnight stillness blocks combined with 10-minute heart rate shifts.",
-                        fontFamily = GeistSans,
-                        fontSize = 11.sp,
-                        color = c.textTertiary
-                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(blockStages.first().first, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                        Text(blockStages[blockStages.size / 2].first, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                        Text(blockStages.last().second, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                    }
                 }
             }
 
@@ -515,12 +724,13 @@ fun SleepDetailPopout(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(c.bgPill)
+                            .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Overnight Recovery Signals", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                        Text("OVERNIGHT RECOVERY SIGNALS", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
                         if (sleepDepth.bedtimeLabel != null && sleepDepth.wakeTimeLabel != null) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Window", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
@@ -542,12 +752,57 @@ fun SleepDetailPopout(
                     }
                 }
             }
+
+            // Stage Log Table
+            if (isToday && stageSegments.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("STAGE LOG (${stageSegments.size} BLOCKS)", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("WINDOW", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, modifier = Modifier.weight(1.3f))
+                        Text("STAGE", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, modifier = Modifier.weight(1f))
+                        Text("DUR", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    stageSegments.forEach { seg ->
+                        val (stLabel, stColor) = when (seg.stage) {
+                            SleepStageSample.DEEP -> "DEEP" to Color(0xFF6366F1)
+                            SleepStageSample.REM -> "~REM" to Color(0xFF38BDF8)
+                            SleepStageSample.LIGHT -> "LIGHT" to Color(0xFFA5B4FC)
+                            SleepStageSample.AWAKE -> "AWAKE" to c.accentActivity
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${seg.startLabel}–${seg.endLabel}", fontFamily = GeistMono, fontSize = 11.5.sp, color = c.textPrimary, modifier = Modifier.weight(1.3f))
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(stColor))
+                                Text(stLabel, fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = stColor)
+                            }
+                            Text("${seg.minutes}m", fontFamily = GeistMono, fontSize = 11.5.sp, color = c.textSecondary, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
+                        }
+                    }
+                }
+            }
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(c.bgPill)
+                    .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                     .padding(16.dp)
             ) {
                 Text(
@@ -558,6 +813,14 @@ fun SleepDetailPopout(
                 )
             }
         }
+
+        MetricExplainerCard(
+            items = listOf(
+                "DEEP / LIGHT / ~REM" to "Deep and Light stages come from the ring's overnight motion blocks. ~REM is estimated from stillness combined with 10-minute heart rate shifts.",
+                "EFFICIENCY & WASO" to "Efficiency is time asleep divided by total time in bed. WASO counts awake minutes recorded after you first fall asleep.",
+                "OVERNIGHT HR DIP" to "Healthy recovery usually shows a 10–20% drop in overnight heart rate compared to daytime resting HR, ideally bottoming out in the first half of sleep."
+            )
+        )
     }
 }
 
@@ -566,19 +829,25 @@ private fun StageStatTile(label: String, value: String, pct: String, color: Colo
     val c = LocalBanditColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.bgPill)
-            .padding(12.dp),
+            .border(1.dp, c.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-            Text(label, fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+            Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+            Text(label.uppercase(), fontFamily = GeistMono, fontSize = 9.5.sp, letterSpacing = 0.4.sp, color = c.textSecondary)
         }
         Text(value, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = c.textPrimary)
-        Text(pct, fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
+        Text(pct, fontFamily = GeistMono, fontSize = 10.5.sp, color = c.textTertiary)
     }
 }
+
+private data class HrReadingRow(
+    val timeLabel: String,
+    val bpm: Int
+)
 
 @Composable
 fun HeartRateDetailPopout(
@@ -589,16 +858,46 @@ fun HeartRateDetailPopout(
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val samples = (if (live.storedHrHistory.isNotEmpty()) live.storedHrHistory else live.hrHistory).filter { it in 35..220 }
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+
+    val hrRows = remember(live.storedHrTimed, live.storedHrHistory, live.hrHistory) {
+        if (live.storedHrTimed.isNotEmpty()) {
+            live.storedHrTimed
+                .filter { it.second in 35..220 }
+                .sortedBy { it.first }
+                .map { (ringTs, bpm) ->
+                    val lbl = JRingProtocol.ringLocalEpochToInstant(ringTs, zone).atZone(zone).format(timeFmt)
+                    HrReadingRow(lbl, bpm)
+                }
+        } else {
+            val raw = (if (live.storedHrHistory.isNotEmpty()) live.storedHrHistory else live.hrHistory)
+                .filter { it in 35..220 }
+            raw.mapIndexed { idx, bpm -> HrReadingRow("#${idx + 1}", bpm) }
+        }
+    }
+
+    val samples = hrRows.map { it.bpm }
     val minHr = samples.minOrNull()
     val maxHr = samples.maxOrNull()
     val avgHr = if (samples.isNotEmpty()) samples.average().toInt() else null
     val rdScore = recovery.readinessScore
 
+    var selectedIdx by remember(hrRows.size) { mutableStateOf<Int?>(null) }
+    var showAllReadings by remember { mutableStateOf(false) }
+
+    var chartVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { chartVisible = true }
+    val lineReveal by animateFloatAsState(
+        targetValue = if (chartVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "hrChartReveal"
+    )
+
     BanditBottomSheetPopout(
         title = "Recovery & Heart Rate",
         subtitle = "Auto-HR every 10m · Live scan takes ~30s",
-        heroTint = Color(0xFF22C55E),
+        heroTint = c.accentVitals,
         onDismiss = onDismiss
     ) {
         if (rdScore != null) {
@@ -610,7 +909,7 @@ fun HeartRateDetailPopout(
                     progress = rdScore / 100f,
                     startColor = Color(0xFF84CC16),
                     endColor = Color(0xFF22C55E),
-                    size = 128.dp,
+                    size = 132.dp,
                     strokeWidth = 10.dp
                 )
             }
@@ -622,31 +921,174 @@ fun HeartRateDetailPopout(
             StageStatTile("Range", if (minHr != null && maxHr != null) "$minHr–$maxHr" else "—", avgHr?.let { "avg $it" } ?: "—", c.accentActivity, Modifier.weight(1f))
         }
 
-        if (samples.size >= 2) {
+        if (hrRows.size >= 2) {
+            val lo = ((minHr ?: 50) - 4).coerceAtLeast(35)
+            val hi = ((maxHr ?: 100) + 4).coerceAtMost(220)
+            val mid = (lo + hi) / 2
+            val activeIdx = selectedIdx?.takeIf { it in hrRows.indices } ?: hrRows.lastIndex
+            val activeReading = hrRows[activeIdx]
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(c.bgPill)
+                    .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("HEART RATE TIMELINE", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                    Text(
+                        text = "${activeReading.timeLabel} // ${activeReading.bpm} BPM",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = c.accentVitals
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(92.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Y-axis BPM labels
+                    Column(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text("$hi", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                        Text("$mid", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                        Text("$lo", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                    }
+
+                    // Interactive Chart Canvas
+                    Canvas(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pointerInput(hrRows) {
+                                detectTapGestures { offset ->
+                                    if (size.width > 0 && hrRows.size > 1) {
+                                        val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                                        selectedIdx = (frac * (hrRows.size - 1)).roundToInt().coerceIn(0, hrRows.lastIndex)
+                                    }
+                                }
+                            }
+                    ) {
+                        val span = (hi - lo).coerceAtLeast(10).toFloat()
+                        val gridColor = c.borderSubtle
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                        listOf(0f, 0.5f, 1f).forEach { yFrac ->
+                            val y = size.height * yFrac
+                            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx(), pathEffect = dash)
+                        }
+
+                        val stepX = size.width / (hrRows.size - 1).coerceAtLeast(1)
+                        val visibleCount = ((hrRows.size - 1) * lineReveal).roundToInt().coerceIn(1, hrRows.lastIndex)
+                        val path = Path()
+                        for (idx in 0..visibleCount) {
+                            val v = hrRows[idx].bpm
+                            val x = idx * stepX
+                            val y = size.height - ((v - lo) / span) * size.height
+                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, color = c.accentVitals, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+
+                        // Selected vertical crosshair & dot
+                        val selX = activeIdx * stepX
+                        val selY = size.height - ((activeReading.bpm - lo) / span) * size.height
+                        drawLine(
+                            color = c.accentVitals.copy(alpha = 0.45f),
+                            start = Offset(selX, 0f),
+                            end = Offset(selX, size.height),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        drawCircle(c.accentVitals.copy(alpha = 0.25f), radius = 8.dp.toPx(), center = Offset(selX, selY))
+                        drawCircle(c.accentVitals, radius = 4.dp.toPx(), center = Offset(selX, selY))
+                    }
+                }
+
+                // X-axis timestamp labels
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 28.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(hrRows.first().timeLabel, fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                    Text(hrRows[hrRows.size / 2].timeLabel, fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                    Text(hrRows.last().timeLabel, fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                }
+            }
+
+            // Scrollable Readings Log Table
+            val rhrRef = recovery.rhrBpm ?: 62
+            val reversedIndexed = remember(hrRows) { hrRows.indices.reversed().toList() }
+            val displayedIndices = if (showAllReadings) reversedIndexed else reversedIndexed.take(10)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.bgPill)
+                    .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Heart Rate Timeline", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
-                Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
-                    val lo = (samples.minOrNull() ?: 50) - 4
-                    val hi = (samples.maxOrNull() ?: 100) + 4
-                    val span = (hi - lo).coerceAtLeast(10).toFloat()
-                    val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
-                    val path = Path()
-                    samples.forEachIndexed { idx, v ->
-                        val x = idx * stepX
-                        val y = size.height - ((v - lo) / span) * size.height
-                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("READINGS LOG (${hrRows.size})", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                    Text("TAP ROW TO INSPECT", fontFamily = GeistMono, fontSize = 9.sp, color = c.textTertiary)
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    Text("TIME", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, modifier = Modifier.weight(1f))
+                    Text("BPM", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, textAlign = TextAlign.Center, modifier = Modifier.weight(0.8f))
+                    Text("STATE", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, textAlign = TextAlign.End, modifier = Modifier.weight(1.2f))
+                }
+                HorizontalDivider(color = c.borderSubtle)
+
+                displayedIndices.forEach { origIdx ->
+                    val row = hrRows[origIdx]
+                    val isSel = activeIdx == origIdx
+                    val (stateText, stateColor) = when {
+                        row.bpm <= rhrRef + 5 -> "RESTING" to c.accentVitals
+                        row.bpm >= 115 -> "ELEVATED" to c.accentActivity
+                        else -> "NORMAL" to c.textSecondary
                     }
-                    drawPath(path, color = c.accentVitals, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-                    val lastX = (samples.size - 1) * stepX
-                    val lastY = size.height - ((samples.last() - lo) / span) * size.height
-                    drawCircle(c.accentVitals, radius = 4.5.dp.toPx(), center = Offset(lastX, lastY))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSel) c.bgCard else Color.Transparent)
+                            .clickable { selectedIdx = origIdx }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(row.timeLabel, fontFamily = GeistMono, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal, fontSize = 11.5.sp, color = c.textPrimary, modifier = Modifier.weight(1f))
+                        Text("${row.bpm}", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (isSel) c.accentVitals else c.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.weight(0.8f))
+                        Text(stateText, fontFamily = GeistMono, fontSize = 10.5.sp, color = stateColor, textAlign = TextAlign.End, modifier = Modifier.weight(1.2f))
+                    }
+                }
+
+                if (hrRows.size > 10) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.bgCard)
+                            .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { showAllReadings = !showAllReadings }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (showAllReadings) "SHOW LATEST 10" else "SHOW ALL ${hrRows.size} READINGS",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.5.sp,
+                            color = c.textPrimary
+                        )
+                    }
                 }
             }
         }
@@ -654,7 +1096,7 @@ fun HeartRateDetailPopout(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(c.textPrimary)
                 .clickable {
                     onMeasureHr()
@@ -664,13 +1106,22 @@ fun HeartRateDetailPopout(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (live.measuringHr) "Stop Live HR Scan" else "Start Live HR Scan (~30s · hold still)",
-                fontFamily = GeistSans,
+                text = if (live.measuringHr) "STOP LIVE HR SCAN" else "START LIVE HR SCAN (~30S · HOLD STILL)",
+                fontFamily = GeistMono,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
+                letterSpacing = 0.5.sp,
                 color = c.bgCanvas
             )
         }
+
+        MetricExplainerCard(
+            items = listOf(
+                "RECOVERY SCORE" to "Combines your Resting HR against your 7-day baseline, overnight sleep duration, and latest Blood Oxygen (SpO₂). Higher means your body is primed for harder training.",
+                "RESTING HR (RHR)" to "Computed from your lowest quiet heart rate readings. A 3–5+ bpm jump above your 7-day baseline can signal fatigue, poor sleep, or illness.",
+                "AUTO-HR CADENCE" to "Your ring logs optical heart rate automatically every 10 minutes. Note: this hardware reports BPM only (no raw HRV)."
+            )
+        )
     }
 }
 
@@ -725,11 +1176,20 @@ fun ActivityDetailPopout(
     }
     val maxHourly = hourlySteps.maxOrNull() ?: 0
     val peakHour = if (maxHourly > 0) hourlySteps.indices.maxByOrNull { hourlySteps[it] } else null
+    var selectedHour by remember { mutableStateOf<Int?>(null) }
+
+    var barsVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { barsVisible = true }
+    val barScale by animateFloatAsState(
+        targetValue = if (barsVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "hourlyBarGrow"
+    )
 
     BanditBottomSheetPopout(
         title = "Strain & Activity",
         subtitle = "Steps update every 15m · 8,000 daily goal",
-        heroTint = Color(0xFFF59E0B),
+        heroTint = c.accentActivity,
         onDismiss = onDismiss
     ) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -740,7 +1200,7 @@ fun ActivityDetailPopout(
                 progress = strainPct / 100f,
                 startColor = Color(0xFFFBBF24),
                 endColor = Color(0xFFF97316),
-                size = 128.dp,
+                size = 132.dp,
                 strokeWidth = 10.dp
             )
         }
@@ -760,52 +1220,132 @@ fun ActivityDetailPopout(
         }
 
         if (maxHourly > 0) {
+            val activeHr = selectedHour ?: peakHour
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(c.bgPill)
+                    .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Hourly Steps", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
-                    if (peakHour != null) {
+                    Text("HOURLY STEPS", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                    if (activeHr != null) {
+                        val tag = if (selectedHour != null) "%02d:00 // %,d STEPS" else "PEAK %02d:00 // %,d"
                         Text(
-                            text = "Peak %02d:00 · %,d".format(peakHour, maxHourly),
+                            text = tag.format(activeHr, hourlySteps[activeHr]),
                             fontFamily = GeistMono,
-                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
                             color = c.accentActivity
                         )
                     }
                 }
+
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.Bottom
+                    modifier = Modifier.fillMaxWidth().height(74.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    hourlySteps.forEachIndexed { hr, count ->
-                        val frac = if (count > 0) (count.toFloat() / maxHourly).coerceIn(0.12f, 1f) else 0.05f
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(frac)
-                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                .background(
-                                    when {
-                                        count == 0 -> c.bgCard
-                                        hr == peakHour -> c.accentActivity
-                                        else -> c.accentActivity.copy(alpha = 0.58f)
-                                    }
-                                )
-                        )
+                    // Y-axis step labels
+                    Column(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text("$maxHourly", fontFamily = GeistMono, fontSize = 9.sp, color = c.textTertiary)
+                        Text("${maxHourly / 2}", fontFamily = GeistMono, fontSize = 9.sp, color = c.textTertiary)
+                        Text("0", fontFamily = GeistMono, fontSize = 9.sp, color = c.textTertiary)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        hourlySteps.forEachIndexed { hr, count ->
+                            val rawFrac = if (count > 0) (count.toFloat() / maxHourly).coerceIn(0.12f, 1f) else 0.05f
+                            val animFrac = (rawFrac * barScale).coerceAtLeast(0.05f)
+                            val isHighlighted = hr == activeHr
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(animFrac)
+                                    .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                    .background(
+                                        when {
+                                            count == 0 -> c.bgCard
+                                            isHighlighted -> c.accentActivity
+                                            else -> c.accentActivity.copy(alpha = 0.52f)
+                                        }
+                                    )
+                                    .clickable { if (count > 0) selectedHour = if (selectedHour == hr) null else hr }
+                            )
+                        }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 30.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     listOf("00", "06", "12", "18", "23").forEach { lbl ->
-                        Text(lbl, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                        Text(lbl, fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary)
+                    }
+                }
+            }
+
+            // Hourly Breakdown Table (active hours only)
+            val activeHoursList = remember(hourlySteps) {
+                hourlySteps.indices.filter { hourlySteps[it] > 0 }.reversed()
+            }
+            if (activeHoursList.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("HOURLY BREAKDOWN (${activeHoursList.size} HRS)", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.6.sp, color = c.textSecondary)
+                        Text("TAP TO HIGHLIGHT", fontFamily = GeistMono, fontSize = 9.sp, color = c.textTertiary)
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("HOUR", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, modifier = Modifier.weight(1f))
+                        Text("STEPS", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                        Text("STATUS", fontFamily = GeistMono, fontSize = 9.5.sp, color = c.textTertiary, textAlign = TextAlign.End, modifier = Modifier.weight(1.1f))
+                    }
+                    HorizontalDivider(color = c.borderSubtle)
+                    activeHoursList.forEach { hr ->
+                        val cnt = hourlySteps[hr]
+                        val isSel = selectedHour == hr || (selectedHour == null && hr == peakHour)
+                        val isMoveHr = cnt >= 250
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) c.bgCard else Color.Transparent)
+                                .clickable { selectedHour = if (selectedHour == hr) null else hr }
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("%02d:00".format(hr), fontFamily = GeistMono, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal, fontSize = 11.5.sp, color = c.textPrimary, modifier = Modifier.weight(1f))
+                            Text(String.format("%,d", cnt), fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (isSel) c.accentActivity else c.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                            Text(
+                                text = if (hr == peakHour) "PEAK HR" else if (isMoveHr) "MOVE HR" else "LIGHT",
+                                fontFamily = GeistMono,
+                                fontSize = 10.sp,
+                                color = if (hr == peakHour) c.accentActivity else if (isMoveHr) c.accentVitals else c.textTertiary,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1.1f)
+                            )
+                        }
                     }
                 }
             }
@@ -814,31 +1354,31 @@ fun ActivityDetailPopout(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(c.bgPill)
+                .border(1.dp, c.borderSubtle, RoundedCornerShape(16.dp))
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Step Goal Progress", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
-                Text("${String.format("%,d", steps)} / 8,000", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                Text("STEP GOAL PROGRESS", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, letterSpacing = 0.5.sp, color = c.textSecondary)
+                Text("${String.format("%,d", steps)} / 8,000", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = c.textPrimary)
             }
-            Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(c.bgCard)) {
-                Box(
-                    Modifier
-                        .fillMaxWidth((steps / 8000f).coerceIn(0.03f, 1f))
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(c.accentActivity)
-                )
-            }
-            HorizontalDivider(color = c.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+            DotMatrixBar(progress = (steps / 8000f).coerceIn(0f, 1f), color = c.accentActivity, columns = 28, rows = 2, height = 12.dp)
             Text(
-                text = "Active burn scales to your Body Profile (${settings.profileWeightKg} kg · BMR ~$bmr kcal/d) and heart rate bursts. Edit profile in Settings.",
+                text = "Active burn scales to your Body Profile (${settings.profileWeightKg} kg · BMR ~$bmr kcal/d) and heart rate bursts.",
                 fontFamily = GeistSans,
                 fontSize = 11.sp,
                 color = c.textTertiary
             )
         }
+
+        MetricExplainerCard(
+            items = listOf(
+                "STRAIN %" to "Tracks daily movement load toward your 8,000-step goal (85% weight) plus active calorie burn (15% weight).",
+                "BRISK MIN & PEAK PACE" to "Uses your ring's 1-minute step resolution to count minutes at ≥60 steps/min and your fastest single-minute cadence.",
+                "MOVE HOURS" to "Counts how many hours of the day you logged at least 250 steps (target: 12 hours)."
+            )
+        )
     }
 }

@@ -136,9 +136,35 @@ class BanditBleService : Service() {
 
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
+            var lastHeartbeatSteps = ble.liveData.value.steps
             while (isActive) {
                 delay(15 * 60 * 1000L)
                 ble.refreshActivityIfConnected()
+                delay(4000L)
+                val live = ble.liveData.value
+                val isStill = live.steps == lastHeartbeatSteps
+                lastHeartbeatSteps = live.steps
+                val s = runCatching { prefs.settingsFlow.first() }.getOrNull()
+                if (s != null && s.autoSpo2Enabled &&
+                    ble.gattReady.value &&
+                    isStill &&
+                    !live.measuringHr &&
+                    !live.measuringSpo2 &&
+                    s.activeWorkoutSport == null &&
+                    (live.batteryPercent ?: 100) >= 20
+                ) {
+                    val nowEpoch = java.time.Instant.now().epochSecond
+                    val hour = java.time.LocalTime.now().hour
+                    val minIntervalSec = if (hour in 0..5) 4 * 3600L else 6 * 3600L
+                    if ((nowEpoch - s.lastAutoSpo2Epoch) >= minIntervalSec) {
+                        prefs.setLastAutoSpo2Epoch(nowEpoch)
+                        ble.startSpo2Measurement()
+                        delay(45_000L)
+                        if (ble.liveData.value.measuringSpo2) {
+                            ble.stopSpo2Measurement()
+                        }
+                    }
+                }
             }
         }
 

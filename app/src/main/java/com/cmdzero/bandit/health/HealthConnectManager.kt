@@ -4,19 +4,27 @@ import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsCadenceRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.Vo2MaxRecord
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.units.Mass
+import androidx.health.connect.client.units.Power
+import androidx.health.connect.client.units.Pressure
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Percentage
@@ -37,7 +45,14 @@ data class HealthSyncOptions(
     val syncSleep: Boolean = true,
     val syncSteps: Boolean = true,
     val syncCalories: Boolean = false,
+    val syncVo2Max: Boolean = false,
+    val syncBloodPressure: Boolean = false,
+    val syncBodyProfile: Boolean = false,
+    val syncBmr: Boolean = false,
     val hrIntervalMinutes: Int = 10,
+    val maxHrBpm: Int = 190,
+    val lastBpSystolic: Int? = null,
+    val lastBpDiastolic: Int? = null,
     val profileAge: Int = 30,
     val profileWeightKg: Int = 75,
     val profileHeightCm: Int = 175,
@@ -67,7 +82,8 @@ data class ExternalWorkoutSession(
     val zone3Min: Int,
     val zone4Min: Int,
     val zone5Min: Int,
-    val cardioLoad: Int
+    val cardioLoad: Int,
+    val hrr1MinDrop: Int? = null
 ) {
     val isFromBandit: Boolean get() = sourcePackage == "com.cmdzero.bandit"
 }
@@ -84,6 +100,11 @@ class HealthConnectManager(private val context: Context) {
         HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
         HealthPermission.getWritePermission(ExerciseSessionRecord::class),
         HealthPermission.getWritePermission(StepsCadenceRecord::class),
+        HealthPermission.getWritePermission(Vo2MaxRecord::class),
+        HealthPermission.getWritePermission(BloodPressureRecord::class),
+        HealthPermission.getWritePermission(WeightRecord::class),
+        HealthPermission.getWritePermission(HeightRecord::class),
+        HealthPermission.getWritePermission(BasalMetabolicRateRecord::class),
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         HealthPermission.getReadPermission(HeartRateRecord::class)
     )
@@ -186,9 +207,20 @@ class HealthConnectManager(private val context: Context) {
                 val durMin = ((endSec - startSec) / 60.0).roundToInt().coerceAtLeast(1)
 
                 // Include samples inside workout window (±3m margin for 10m periodic ring HR)
-                val windowHr = dedupHr
-                    .filter { it.first in (startSec - 180L)..(endSec + 180L) }
-                    .map { it.second }
+                val windowPairs = dedupHr.filter { it.first in (startSec - 180L)..(endSec + 180L) }
+                val windowHr = windowPairs.map { it.second }
+
+                // Auto-extract 1-min HRR drop if dense HR samples exist near the end of the workout
+                val tailPairs = dedupHr.filter { it.first in (endSec - 180L)..(endSec + 150L) }
+                val peakPair = tailPairs.filter { it.first <= endSec }.maxByOrNull { it.second }
+                val cooldownPair = if (peakPair != null) {
+                    tailPairs
+                        .filter { it.first in (peakPair.first + 45L)..(peakPair.first + 95L) }
+                        .minByOrNull { kotlin.math.abs((it.first - peakPair.first) - 60L) }
+                } else null
+                val autoHrrDrop = if (peakPair != null && cooldownPair != null && peakPair.second >= 90) {
+                    (peakPair.second - cooldownPair.second).takeIf { it in 5..95 }
+                } else null
 
                 var c1 = 0; var c2 = 0; var c3 = 0; var c4 = 0; var c5 = 0
                 windowHr.forEach { bpm ->
@@ -241,7 +273,8 @@ class HealthConnectManager(private val context: Context) {
                     zone3Min = z3,
                     zone4Min = z4,
                     zone5Min = z5,
-                    cardioLoad = load
+                    cardioLoad = load,
+                    hrr1MinDrop = autoHrrDrop
                 )
             }
     }
@@ -435,6 +468,97 @@ class HealthConnectManager(private val context: Context) {
             if (sleepRecords.isNotEmpty()) {
                 records += sleepRecords
                 parts += "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
+            }
+        }
+
+        // Optional Est. VO2 Max (Uth-Sorensen MaxHR/RHR heart rate ratio method)
+        if (options.syncVo2Max &&
+            rhr != null && rhr in 38..105 &&
+            granted.contains(HealthPermission.getWritePermission(Vo2MaxRecord::class))
+        ) {
+            val estVo2 = ((15.3 * (options.maxHrBpm.coerceIn(130, 220).toDouble() / rhr.toDouble())) * 10.0).roundToInt() / 10.0
+            if (estVo2 in 15.0..90.0) {
+                records += Vo2MaxRecord(
+                    time = now,
+                    zoneOffset = offset,
+                    vo2MillilitersPerMinuteKilogram = estVo2,
+                    measurementMethod = Vo2MaxRecord.MEASUREMENT_METHOD_HEART_RATE_RATIO,
+                    metadata = Metadata(
+                        device = Device(type = Device.TYPE_RING),
+                        clientRecordId = "bandit-vo2max-$today"
+                    )
+                )
+                parts += "VO₂ Max ($estVo2)"
+            }
+        }
+
+        // Optional Est. Blood Pressure (opt-in rough optical estimate)
+        val sysBp = options.lastBpSystolic
+        val diaBp = options.lastBpDiastolic
+        if (options.syncBloodPressure &&
+            sysBp != null && diaBp != null &&
+            sysBp in 70..220 && diaBp in 40..140 &&
+            granted.contains(HealthPermission.getWritePermission(BloodPressureRecord::class))
+        ) {
+            records += BloodPressureRecord(
+                time = now,
+                zoneOffset = offset,
+                systolic = Pressure.millimetersOfMercury(sysBp.toDouble()),
+                diastolic = Pressure.millimetersOfMercury(diaBp.toDouble()),
+                bodyPosition = BloodPressureRecord.BODY_POSITION_SITTING_DOWN,
+                measurementLocation = BloodPressureRecord.MEASUREMENT_LOCATION_LEFT_WRIST,
+                metadata = Metadata(
+                    device = Device(type = Device.TYPE_RING),
+                    clientRecordId = "bandit-bp-$today"
+                )
+            )
+            parts += "Est. BP ($sysBp/$diaBp)"
+        }
+
+        // Optional Body Profile (Weight & Height)
+        if (options.syncBodyProfile) {
+            if (options.profileWeightKg in 35..220 &&
+                granted.contains(HealthPermission.getWritePermission(WeightRecord::class))
+            ) {
+                records += WeightRecord(
+                    time = now,
+                    zoneOffset = offset,
+                    weight = Mass.kilograms(options.profileWeightKg.toDouble()),
+                    metadata = Metadata(clientRecordId = "bandit-weight-$today")
+                )
+                parts += "Weight (${options.profileWeightKg} kg)"
+            }
+            if (options.profileHeightCm in 120..230 &&
+                granted.contains(HealthPermission.getWritePermission(HeightRecord::class))
+            ) {
+                records += HeightRecord(
+                    time = now,
+                    zoneOffset = offset,
+                    height = Length.meters(options.profileHeightCm / 100.0),
+                    metadata = Metadata(clientRecordId = "bandit-height-$today")
+                )
+                parts += "Height (${options.profileHeightCm} cm)"
+            }
+        }
+
+        // Optional Basal Metabolic Rate (BMR)
+        if (options.syncBmr &&
+            granted.contains(HealthPermission.getWritePermission(BasalMetabolicRateRecord::class))
+        ) {
+            val bmr = CalorieCalculator.bmrPerDay(
+                options.profileAge,
+                options.profileWeightKg,
+                options.profileHeightCm,
+                options.profileSex
+            )
+            if (bmr in 800..4500) {
+                records += BasalMetabolicRateRecord(
+                    time = now,
+                    zoneOffset = offset,
+                    basalMetabolicRate = Power.kilocaloriesPerDay(bmr.toDouble()),
+                    metadata = Metadata(clientRecordId = "bandit-bmr-$today")
+                )
+                parts += "BMR ($bmr kcal/d)"
             }
         }
 

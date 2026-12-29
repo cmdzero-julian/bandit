@@ -1,5 +1,13 @@
 package com.cmdzero.bandit.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,15 +32,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,9 +54,45 @@ import com.cmdzero.bandit.health.FullHealthAnalytics
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Tactile Bevel-style circular ring gauge with soft recessed halo, gradient arc, and crisp center value.
+ * Subtle breathing status dot for live BLE / scanning indicators.
+ */
+@Composable
+fun TerminalPulseDot(
+    color: Color,
+    active: Boolean = true,
+    size: Dp = 7.dp
+) {
+    val alpha = if (active) {
+        val transition = rememberInfiniteTransition(label = "pulseDot")
+        val a by transition.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dotAlpha"
+        )
+        a
+    } else 0.6f
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(color.copy(alpha = alpha))
+    )
+}
+
+/**
+ * Animated Dot-Matrix LED circular ring gauge inspired by RAD Weather's precision terminal style.
+ * Smoothly sweeps LED dots into place on appear/update; renders dual concentric dot rings on large gauges.
  */
 @Composable
 fun BevelRingGauge(
@@ -64,90 +107,150 @@ fun BevelRingGauge(
     onClick: (() -> Unit)? = null
 ) {
     val c = LocalBanditColors.current
-    val outerBg = if (c.isDark) Color(0xFF23252C) else Color(0xFFF3F4F8)
-    val trackColor = if (c.isDark) Color(0x18FFFFFF) else Color(0x140F172A)
+    val animProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+        label = "ringGaugeSweep"
+    )
+    val unlitDot = if (c.isDark) Color(0x22FFFFFF) else Color(0x1C14181F)
+    val innerBg = if (c.isDark) Color(0xFF0E1117) else Color(0xFFF3F1EA)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = if (onClick != null) {
             Modifier
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 4.dp, vertical = 4.dp)
         } else Modifier
     ) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label.uppercase(),
+                fontFamily = GeistMono,
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.sp,
+                letterSpacing = 0.8.sp,
+                color = c.textSecondary
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(outerBg)
-                .padding(4.dp),
+                .background(innerBg)
+                .border(0.75.dp, c.borderSubtle, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokePx = strokeWidth.toPx()
-                val inset = strokePx / 2f
-                val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
-                drawArc(
-                    color = trackColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
-                val sweep = (360f * progress.coerceIn(0.03f, 1f))
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        0.0f to startColor,
-                        0.5f to endColor,
-                        1.0f to startColor
-                    ),
-                    startAngle = -90f,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
+            Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+                val cx = this.size.width / 2f
+                val cy = this.size.height / 2f
+                val maxR = minOf(cx, cy)
+                val isLarge = size >= 110.dp
+                val outerDotCount = if (isLarge) 44 else 32
+                val outerRadius = maxR - (if (isLarge) 4.dp.toPx() else 3.5.dp.toPx())
+                val dotRadius = if (isLarge) 2.3.dp.toPx() else 1.85.dp.toPx()
+
+                fun drawDotRing(count: Int, r: Float, dRad: Float, alphaScale: Float) {
+                    val litCount = (count * animProgress).roundToInt().coerceIn(0, count)
+                    for (i in 0 until count) {
+                        val angleRad = (-90.0 + (360.0 / count) * i) * (PI / 180.0)
+                        val x = cx + (r * cos(angleRad)).toFloat()
+                        val y = cy + (r * sin(angleRad)).toFloat()
+                        val lit = i < litCount
+                        val col = if (lit) {
+                            val frac = if (litCount > 1) i.toFloat() / (litCount - 1) else 0f
+                            lerp(startColor, endColor, frac).copy(alpha = alphaScale)
+                        } else {
+                            unlitDot.copy(alpha = unlitDot.alpha * alphaScale)
+                        }
+                        drawCircle(color = col, radius = dRad, center = Offset(x, y))
+                    }
+                }
+
+                drawDotRing(outerDotCount, outerRadius, dotRadius, 1f)
+                if (isLarge) {
+                    drawDotRing(36, outerRadius - 6.dp.toPx(), 1.8.dp.toPx(), 0.72f)
+                }
             }
+
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = valueText,
-                    fontFamily = GeistSans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (size >= 110.dp) 26.sp else 18.sp,
+                    fontFamily = GeistMono,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (size >= 110.dp) 25.sp else 17.sp,
                     letterSpacing = (-0.5).sp,
                     color = c.textPrimary
                 )
                 if (subtitleInside != null) {
                     Text(
-                        text = subtitleInside,
-                        fontFamily = GeistSans,
+                        text = subtitleInside.uppercase(),
+                        fontFamily = GeistMono,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.6.sp,
                         color = c.textSecondary
                     )
                 }
             }
         }
-        if (label.isNotEmpty()) {
-            Spacer(Modifier.height(7.dp))
-            Text(
-                text = label,
-                fontFamily = GeistSans,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp,
-                color = c.textSecondary
-            )
+    }
+}
+
+/**
+ * Animated 2-row dot-matrix horizontal LED bar (for Zone 1-3 cardio & Energy Bank).
+ */
+@Composable
+fun DotMatrixBar(
+    progress: Float,
+    color: Color,
+    columns: Int = 28,
+    rows: Int = 2,
+    height: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalBanditColors.current
+    val animProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "dotBarFill"
+    )
+    val unlit = if (c.isDark) Color(0x1DFFFFFF) else Color(0x1814181F)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+    ) {
+        val gapX = 2.5.dp.toPx()
+        val gapY = 2.dp.toPx()
+        val cellW = ((size.width - gapX * (columns - 1)) / columns).coerceAtLeast(1.5f)
+        val cellH = ((size.height - gapY * (rows - 1)) / rows).coerceAtLeast(1.5f)
+        val corner = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+        val litCols = (columns * animProgress).roundToInt().coerceIn(0, columns)
+
+        for (col in 0 until columns) {
+            val isLit = col < litCols
+            val cellColor = if (isLit) color else unlit
+            val x = col * (cellW + gapX)
+            for (row in 0 until rows) {
+                val y = row * (cellH + gapY)
+                drawRoundRect(
+                    color = cellColor,
+                    topLeft = Offset(x, y),
+                    size = Size(cellW, cellH),
+                    cornerRadius = corner
+                )
+            }
         }
     }
 }
 
 /**
- * Bevel-style Hero 3-Ring Trio Card: Strain · Recovery · Sleep + COACHING section.
- * Tapping any ring opens its dedicated full-bleed detail sheet.
+ * Terminal-framed 01 // OVERVIEW 3-Ring Trio Card: Strain · Recovery · Sleep + COACHING.
  */
 @Composable
 fun BevelHeroTrioCard(
@@ -166,11 +269,35 @@ fun BevelHeroTrioCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         color = c.bgCard,
-        shadowElevation = if (c.isDark) 0.dp else 2.dp
+        border = BorderStroke(1.dp, c.borderSubtle)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "01 // OVERVIEW",
+                    fontFamily = GeistMono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = c.textTertiary
+                )
+                Text(
+                    text = "TAP RING FOR DETAIL",
+                    fontFamily = GeistMono,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.5.sp,
+                    color = c.textTertiary
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -187,8 +314,8 @@ fun BevelHeroTrioCard(
                     label = "Recovery",
                     valueText = recovery.readinessScore?.let { "$it%" } ?: "—",
                     progress = (recovery.readinessScore ?: 0) / 100f,
-                    startColor = Color(0xFF84CC16),
-                    endColor = Color(0xFF22C55E),
+                    startColor = Color(0xFF34D399),
+                    endColor = Color(0xFF10B981),
                     onClick = onOpenRecovery
                 )
                 BevelRingGauge(
@@ -196,21 +323,21 @@ fun BevelHeroTrioCard(
                     valueText = recovery.sleepScore?.let { "$it%" } ?: "—",
                     progress = (recovery.sleepScore ?: 0) / 100f,
                     startColor = Color(0xFF818CF8),
-                    endColor = Color(0xFF4F46E5),
+                    endColor = Color(0xFF38BDF8),
                     onClick = onOpenSleep
                 )
             }
 
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = c.borderSubtle)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
             Text(
                 text = "COACHING",
-                fontFamily = GeistSans,
+                fontFamily = GeistMono,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 10.sp,
-                letterSpacing = 0.8.sp,
+                letterSpacing = 0.9.sp,
                 color = c.textTertiary
             )
             Spacer(Modifier.height(4.dp))
@@ -240,9 +367,9 @@ private fun buildCoachingLine(
         rd != null && rd >= 80 && (sl == null || sl >= 75) ->
             "Strong recovery today. Your body is primed for higher intensity—aim for 55%–85% Strain."
         rd != null && rd >= 65 ->
-            "Balanced recovery today. Good window for steady training or moderate activity."
+            "Balanced recovery today. Good window for steady Zone 2 aerobic training or moderate activity."
         rd != null && rd < 65 && sleepMin in 1..359 ->
-            "Lighter sleep (${sleepMin / 60}h ${sleepMin % 60}m) and fair recovery. Focus on lighter movement and an earlier night."
+            "Lighter sleep (${sleepMin / 60}h ${sleepMin % 60}m) and fair recovery. Focus on Zone 1 movement and an earlier night."
         rd != null && rd < 65 ->
             "Recovery is lower than usual. Keep strain gentle today and prioritise rest."
         steps > 0 ->
@@ -253,14 +380,9 @@ private fun buildCoachingLine(
 }
 
 /**
- * Bevel-style "Heart Rate & Energy" section:
- * 1) Today's Heart Rate card (Highest / Lowest / Average + mini circular gauge + last updated)
- * 2) Segmented vertical-tick Energy Bank bar (Bevel's signature green battery bar)
- */
-/**
- * Bevel-style Cardio & Zones 1–3 Hero Card (placed right below the 3-ring Hero Trio):
- * Highlights Zone 1 (Recovery), Zone 2 (Aerobic Base), Zone 3 (Tempo) minutes +
- * Cardio Load (TRIMP Acute/Chronic status), 1-min Heart Rate Recovery (HRR), and Est. VO2 Max.
+ * Terminal-framed 02 // ZONE 1–3 CARDIO Hero Card:
+ * Dot-matrix Zone 1 (Recovery), Zone 2 (Aerobic Base), Zone 3 (Tempo) bars +
+ * Cardio Load (TRIMP Acute/Chronic status), 1-min HRR, and Est. VO2 Max.
  */
 @Composable
 fun BevelZoneCardioHeroCard(
@@ -272,19 +394,19 @@ fun BevelZoneCardioHeroCard(
 ) {
     val c = LocalBanditColors.current
     val cardio = analytics.cardio
-    val z1Col = Color(0xFF38BDF8)
-    val z2Col = Color(0xFF22C55E)
-    val z3Col = Color(0xFFF59E0B)
-    val zTotal = cardio.zone1to3Min.coerceAtLeast(1)
+    val z1Col = c.accentVitals
+    val z2Col = c.accentActivity
+    val z3Col = c.accentGoogle
+    val maxZone = maxOf(cardio.zone1Min, cardio.zone2Min, cardio.zone3Min, 30).toFloat()
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onOpenHr),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         color = c.bgCard,
-        shadowElevation = if (c.isDark) 0.dp else 2.dp
+        border = BorderStroke(1.dp, c.borderSubtle)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
@@ -295,96 +417,63 @@ fun BevelZoneCardioHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "Zone 1–3 Cardio",
-                        fontFamily = GeistSans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        color = c.textPrimary
-                    )
-                    Text(
-                        text = "Max HR ${settings.maxHrBpm} bpm · Auto 10m HR",
-                        fontFamily = GeistSans,
-                        fontSize = 11.sp,
-                        color = c.textTertiary
-                    )
-                }
+                Text(
+                    text = "02 // ZONE 1–3 CARDIO",
+                    fontFamily = GeistMono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = c.textTertiary
+                )
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(c.bgPill)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .border(0.75.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "Load ${cardio.cardioLoadToday} · ${cardio.loadStatusLabel}",
+                        text = "LOAD ${cardio.cardioLoadToday} · ${cardio.loadStatusLabel.uppercase()}",
                         fontFamily = GeistMono,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 10.5.sp,
+                        fontSize = 9.5.sp,
                         color = c.textPrimary
                     )
                 }
             }
 
-            // Prominent 3-column Zone 1 / Zone 2 / Zone 3 tiles
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BevelZonePill("Zone 1", "Recovery", cardio.zone1Min, z1Col, Modifier.weight(1f))
-                BevelZonePill("Zone 2", "Aerobic", cardio.zone2Min, z2Col, Modifier.weight(1f))
-                BevelZonePill("Zone 3", "Tempo", cardio.zone3Min, z3Col, Modifier.weight(1f))
-            }
-
-            // Proportional Zone 1–3 split bar
-            if (cardio.zone1to3Min > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(CircleShape)
-                        .background(c.bgPill),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (cardio.zone1Min > 0) {
-                        Box(Modifier.weight(cardio.zone1Min.toFloat() / zTotal).fillMaxSize().background(z1Col))
-                    }
-                    if (cardio.zone2Min > 0) {
-                        Box(Modifier.weight(cardio.zone2Min.toFloat() / zTotal).fillMaxSize().background(z2Col))
-                    }
-                    if (cardio.zone3Min > 0) {
-                        Box(Modifier.weight(cardio.zone3Min.toFloat() / zTotal).fillMaxSize().background(z3Col))
-                    }
-                }
+            // Dot-matrix Zone 1, Zone 2, Zone 3 rows
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TerminalZoneRow("Z1 RECOVERY", "50–60%", cardio.zone1Min, (cardio.zone1Min / maxZone).coerceIn(0.04f, 1f), z1Col)
+                TerminalZoneRow("Z2 AEROBIC", "60–70%", cardio.zone2Min, (cardio.zone2Min / maxZone).coerceIn(0.04f, 1f), z2Col)
+                TerminalZoneRow("Z3 TEMPO", "70–80%", cardio.zone3Min, (cardio.zone3Min / maxZone).coerceIn(0.04f, 1f), z3Col)
             }
 
             val z45 = cardio.zone4Min + cardio.zone5Min
-            if (z45 > 0 || cardio.acute7dAvg != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (z45 > 0) "Z4–Z5 PEAK: ${z45}M · MAX HR ${settings.maxHrBpm}" else "MAX HR ${settings.maxHrBpm} BPM · AUTO 10M HR",
+                    fontFamily = GeistMono,
+                    fontSize = 10.sp,
+                    color = c.textTertiary
+                )
+                if (cardio.acute7dAvg != null) {
+                    val chronicStr = cardio.chronic28dAvg?.let { "/28D $it" } ?: ""
                     Text(
-                        text = if (z45 > 0) "Zone 4–5 peak: ${z45}m" else "Aerobic base focus (Z1–Z3)",
-                        fontFamily = GeistSans,
-                        fontSize = 11.sp,
-                        color = c.textSecondary
+                        text = "7D ${cardio.acute7dAvg}$chronicStr",
+                        fontFamily = GeistMono,
+                        fontSize = 10.sp,
+                        color = c.textTertiary
                     )
-                    if (cardio.acute7dAvg != null) {
-                        val chronicStr = cardio.chronic28dAvg?.let { " / 28d $it" } ?: ""
-                        Text(
-                            text = "7d avg ${cardio.acute7dAvg}$chronicStr",
-                            fontFamily = GeistMono,
-                            fontSize = 10.5.sp,
-                            color = c.textTertiary
-                        )
-                    }
                 }
             }
 
             HorizontalDivider(color = c.borderSubtle)
 
-            // Bevel Fitness 2-tile footer: 1-min HRR & Est. VO2 Max
+            // Terminal 2-tile footer: 1-min HRR & Est. VO2 Max
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -392,19 +481,20 @@ fun BevelZoneCardioHeroCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(c.bgCanvas)
+                        .border(0.75.dp, c.borderSubtle, RoundedCornerShape(12.dp))
                         .clickable(enabled = !isMeasuringHrr, onClick = onMeasureHrr)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("HRR (1 min)", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                        Text("HRR (1 MIN)", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
                         Text(
-                            text = if (isMeasuringHrr) "60s…" else "Check",
-                            fontFamily = GeistSans,
+                            text = if (isMeasuringHrr) "60S…" else "CHECK",
+                            fontFamily = GeistMono,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 10.5.sp,
+                            fontSize = 9.5.sp,
                             color = c.accentGoogle
                         )
                     }
@@ -416,7 +506,7 @@ fun BevelZoneCardioHeroCard(
                         color = c.textPrimary
                     )
                     Text(
-                        text = if (isMeasuringHrr) "Rest quietly · 60s scan" else settings.lastHrrTimeLabel?.let { "Last $it · ~60s scan" } ?: "Post-workout · ~60s",
+                        text = if (isMeasuringHrr) "Rest quietly · 60s scan" else settings.lastHrrTimeLabel?.let { "Last $it · ~60s" } ?: "Post-workout · ~60s",
                         fontFamily = GeistSans,
                         fontSize = 10.sp,
                         color = c.textTertiary,
@@ -427,12 +517,13 @@ fun BevelZoneCardioHeroCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(c.bgCanvas)
+                        .border(0.75.dp, c.borderSubtle, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text("Est. VO₂ Max", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                    Text("EST. VO₂ MAX", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
                     Text(
                         text = cardio.estVo2Max?.let { String.format("%.1f", it) } ?: "—",
                         fontFamily = GeistMono,
@@ -441,7 +532,7 @@ fun BevelZoneCardioHeroCard(
                         color = c.textPrimary
                     )
                     Text(
-                        text = "Resting-HR estimate",
+                        text = "Resting-HR ratio est.",
                         fontFamily = GeistSans,
                         fontSize = 10.sp,
                         color = c.textTertiary,
@@ -454,33 +545,39 @@ fun BevelZoneCardioHeroCard(
 }
 
 @Composable
-private fun BevelZonePill(
-    zoneTitle: String,
-    subtitle: String,
+private fun TerminalZoneRow(
+    label: String,
+    pctRange: String,
     minutes: Int,
-    color: Color,
-    modifier: Modifier = Modifier
+    progress: Float,
+    color: Color
 ) {
     val c = LocalBanditColors.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.bgCanvas)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-            Text(zoneTitle, fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = c.textPrimary)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = c.textPrimary)
+                Text(pctRange, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+            }
+            Text(
+                text = "${minutes}m",
+                fontFamily = GeistMono,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.5.sp,
+                color = color
+            )
         }
-        Text(
-            text = "${minutes}m",
-            fontFamily = GeistMono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            color = color
+        DotMatrixBar(
+            progress = if (minutes > 0) progress else 0f,
+            color = color,
+            columns = 32,
+            rows = 2,
+            height = 11.dp
         )
-        Text(subtitle, fontFamily = GeistSans, fontSize = 10.sp, color = c.textTertiary)
     }
 }
 
@@ -494,9 +591,9 @@ fun BevelBaselineStatusBanner(baseline: BaselineMonitorSummary) {
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = c.bgCard,
-        shadowElevation = if (c.isDark) 0.dp else 1.5.dp
+        border = BorderStroke(1.dp, c.borderSubtle)
     ) {
         Row(
             modifier = Modifier
@@ -505,20 +602,21 @@ fun BevelBaselineStatusBanner(baseline: BaselineMonitorSummary) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(Modifier.size(9.dp).clip(CircleShape).background(dotCol))
+            TerminalPulseDot(color = dotCol, active = baseline.level != BaselineAlertLevel.NORMAL, size = 8.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = baseline.headline,
-                    fontFamily = GeistSans,
+                    text = baseline.headline.uppercase(),
+                    fontFamily = GeistMono,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.5.sp,
                     color = c.textPrimary
                 )
                 Text(
                     text = baseline.detail,
                     fontFamily = GeistSans,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
                     color = c.textSecondary
                 )
             }
@@ -526,6 +624,12 @@ fun BevelBaselineStatusBanner(baseline: BaselineMonitorSummary) {
     }
 }
 
+/**
+ * Terminal-framed 03 // VITALS & ENERGY section:
+ * 1) Today's Heart Rate card (Highest / Lowest / Average + animated dot-matrix mini gauge)
+ * 2) Today's Stress (HR) card (Stationary HR elevation proxy)
+ * 3) Animated 2-row dot-matrix Energy Bank bar
+ */
 @Composable
 fun BevelVitalsAndEnergySection(
     live: RingLiveData,
@@ -541,29 +645,29 @@ fun BevelVitalsAndEnergySection(
     val loHr = hrPool.minOrNull()
     val avgHr = if (hrPool.isNotEmpty()) hrPool.average().toInt() else live.heartRateBpm
 
-    // Estimated Energy Bank (0–100%): starts from Recovery/Sleep baseline and drains gently with Strain
     val baseEnergy = recovery.readinessScore ?: recovery.sleepScore ?: 75
     val energyPct = (baseEnergy - (recovery.strainScore * 0.45f).toInt()).coerceIn(12, 100)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "Vitals & Energy",
-            fontFamily = GeistSans,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
-            color = c.textPrimary,
+            text = "03 // VITALS & ENERGY",
+            fontFamily = GeistMono,
+            fontWeight = FontWeight.Medium,
+            fontSize = 10.5.sp,
+            letterSpacing = 0.8.sp,
+            color = c.textTertiary,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        // Heart Rate Summary Card (Bevel Stress-style layout)
+        // Today's Heart Rate Card
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .clickable(onClick = onOpenHr),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = c.bgCard,
-            shadowElevation = if (c.isDark) 0.dp else 2.dp
+            border = BorderStroke(1.dp, c.borderSubtle)
         ) {
             Row(
                 modifier = Modifier
@@ -575,7 +679,7 @@ fun BevelVitalsAndEnergySection(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentVitals))
+                            TerminalPulseDot(color = c.accentVitals, active = live.connectionState == ConnectionState.CONNECTED)
                             Text(
                                 text = "Today's heart rate",
                                 fontFamily = GeistSans,
@@ -585,9 +689,9 @@ fun BevelVitalsAndEnergySection(
                             )
                         }
                         Text(
-                            text = "Auto-records every 10m · $lastSyncTime",
-                            fontFamily = GeistSans,
-                            fontSize = 11.sp,
+                            text = "Auto every 10m · $lastSyncTime",
+                            fontFamily = GeistMono,
+                            fontSize = 10.sp,
                             color = c.textTertiary
                         )
                     }
@@ -598,17 +702,17 @@ fun BevelVitalsAndEnergySection(
                     ) {
                         BevelMiniStat(
                             value = hiHr?.toString() ?: "—",
-                            label = "Highest",
+                            label = "HIGH",
                             color = Color(0xFFEF4444)
                         )
                         BevelMiniStat(
                             value = loHr?.toString() ?: "—",
-                            label = "Lowest",
-                            color = Color(0xFF06B6D4)
+                            label = "LOW",
+                            color = c.accentGoogle
                         )
                         BevelMiniStat(
                             value = avgHr?.toString() ?: "—",
-                            label = "Average",
+                            label = "AVG",
                             color = c.accentVitals
                         )
                     }
@@ -626,25 +730,25 @@ fun BevelVitalsAndEnergySection(
                         valueText = live.heartRateBpm?.toString() ?: "—",
                         subtitleInside = "bpm",
                         progress = ((live.heartRateBpm ?: 60) / 180f).coerceIn(0.15f, 1f),
-                        startColor = Color(0xFF4ADE80),
-                        endColor = Color(0xFFF59E0B),
-                        size = 70.dp,
-                        strokeWidth = 6.5.dp
+                        startColor = c.accentVitals,
+                        endColor = c.accentActivity,
+                        size = 68.dp,
+                        strokeWidth = 6.dp
                     )
                 }
             }
         }
 
-        // Bevel-style Stationary HR Stress Card (honest non-active HR elevation proxy, no fabricated HRV)
+        // Stationary HR Stress Card
         val st = analytics.stress
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .clickable(onClick = onOpenHr),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = c.bgCard,
-            shadowElevation = if (c.isDark) 0.dp else 2.dp
+            border = BorderStroke(1.dp, c.borderSubtle)
         ) {
             Row(
                 modifier = Modifier
@@ -671,9 +775,9 @@ fun BevelVitalsAndEnergySection(
                             )
                         }
                         Text(
-                            text = if (st.sampleCount > 0) "Stationary HR elevation · ${st.sampleCount} quiet samples" else "Needs daytime stationary HR + step blocks",
-                            fontFamily = GeistSans,
-                            fontSize = 11.sp,
+                            text = if (st.sampleCount > 0) "Stationary HR elevation · ${st.sampleCount} quiet pts" else "Needs daytime stationary HR + step blocks",
+                            fontFamily = GeistMono,
+                            fontSize = 10.sp,
                             color = c.textTertiary
                         )
                     }
@@ -684,17 +788,17 @@ fun BevelVitalsAndEnergySection(
                     ) {
                         BevelMiniStat(
                             value = st.highest?.toString() ?: "—",
-                            label = "Highest",
+                            label = "HIGH",
                             color = Color(0xFFEF4444)
                         )
                         BevelMiniStat(
                             value = st.lowest?.toString() ?: "—",
-                            label = "Lowest",
-                            color = Color(0xFF06B6D4)
+                            label = "LOW",
+                            color = c.accentGoogle
                         )
                         BevelMiniStat(
                             value = st.average?.toString() ?: "—",
-                            label = "Average",
+                            label = "AVG",
                             color = c.accentVitals
                         )
                     }
@@ -705,20 +809,25 @@ fun BevelVitalsAndEnergySection(
                     valueText = st.current?.toString() ?: "—",
                     subtitleInside = st.statusLabel,
                     progress = ((st.current ?: 15) / 100f).coerceIn(0.08f, 1f),
-                    startColor = Color(0xFF4ADE80),
-                    endColor = Color(0xFFF97316),
-                    size = 70.dp,
-                    strokeWidth = 6.5.dp
+                    startColor = c.accentVitals,
+                    endColor = c.accentActivity,
+                    size = 68.dp,
+                    strokeWidth = 6.dp
                 )
             }
         }
 
-        // Bevel Segmented Energy Bank Bar
+        // Animated Dot-Matrix Energy Bank Bar
+        val energyColor = when {
+            energyPct >= 60 -> c.accentVitals
+            energyPct >= 35 -> c.accentActivity
+            else -> Color(0xFFEF4444)
+        }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = c.bgCard,
-            shadowElevation = if (c.isDark) 0.dp else 1.5.dp
+            border = BorderStroke(1.dp, c.borderSubtle)
         ) {
             Row(
                 modifier = Modifier
@@ -730,35 +839,17 @@ fun BevelVitalsAndEnergySection(
                 Icon(
                     imageVector = Icons.Rounded.Bolt,
                     contentDescription = "Energy Bank",
-                    tint = c.accentVitals,
-                    modifier = Modifier.size(18.dp)
+                    tint = energyColor,
+                    modifier = Modifier.size(17.dp)
                 )
-                val totalTicks = 28
-                val activeTicks = ((energyPct / 100f) * totalTicks).toInt().coerceIn(1, totalTicks)
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    repeat(totalTicks) { idx ->
-                        val filled = idx < activeTicks
-                        val barColor = when {
-                            !filled -> c.bgPill
-                            energyPct >= 60 -> c.accentVitals
-                            energyPct >= 35 -> c.accentActivity
-                            else -> Color(0xFFEF4444)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(if (filled) 15.dp else 13.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(barColor)
-                        )
-                    }
-                }
+                DotMatrixBar(
+                    progress = energyPct / 100f,
+                    color = energyColor,
+                    columns = 26,
+                    rows = 2,
+                    height = 14.dp,
+                    modifier = Modifier.weight(1f)
+                )
                 Text(
                     text = "$energyPct%",
                     fontFamily = GeistMono,
@@ -784,8 +875,9 @@ private fun BevelMiniStat(value: String, label: String, color: Color) {
         )
         Text(
             text = label,
-            fontFamily = GeistSans,
-            fontSize = 11.sp,
+            fontFamily = GeistMono,
+            fontSize = 9.5.sp,
+            letterSpacing = 0.5.sp,
             color = c.textSecondary
         )
     }

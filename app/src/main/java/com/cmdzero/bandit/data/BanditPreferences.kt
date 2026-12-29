@@ -52,6 +52,8 @@ data class BanditSettings(
     val autoHrIntervalMinutes: Int = 10,
     val selfieGesture: Boolean = false,
     val autoReconnect: Boolean = true,
+    val autoSpo2Enabled: Boolean = true,
+    val lastAutoSpo2Epoch: Long = 0L,
     val metricUnits: Boolean = true,
     val syncCadence: String = "30m",
     val syncHeartRate: Boolean = true,
@@ -60,6 +62,10 @@ data class BanditSettings(
     val syncSleep: Boolean = true,
     val syncSteps: Boolean = true,
     val syncCalories: Boolean = false,
+    val syncVo2Max: Boolean = false,
+    val syncBloodPressure: Boolean = false,
+    val syncBodyProfile: Boolean = false,
+    val syncBmr: Boolean = false,
     val activeWorkoutSport: String? = null,
     val activeWorkoutStartEpoch: Long = 0L,
     val activeWorkoutStartSteps: Int = 0,
@@ -123,6 +129,8 @@ class BanditPreferences(private val context: Context) {
         val AUTO_HR_MIN = intPreferencesKey("auto_hr_min")
         val SELFIE_GESTURE = booleanPreferencesKey("selfie_gesture")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+        val AUTO_SPO2_ENABLED = booleanPreferencesKey("auto_spo2_enabled")
+        val LAST_AUTO_SPO2_EPOCH = longPreferencesKey("last_auto_spo2_epoch")
         val METRIC_UNITS = booleanPreferencesKey("metric_units")
         val SYNC_CADENCE = stringPreferencesKey("sync_cadence")
         val SYNC_HR = booleanPreferencesKey("sync_hr")
@@ -131,6 +139,10 @@ class BanditPreferences(private val context: Context) {
         val SYNC_SLEEP = booleanPreferencesKey("sync_sleep")
         val SYNC_STEPS = booleanPreferencesKey("sync_steps")
         val SYNC_CALORIES = booleanPreferencesKey("sync_calories")
+        val SYNC_VO2_MAX = booleanPreferencesKey("sync_vo2_max")
+        val SYNC_BLOOD_PRESSURE = booleanPreferencesKey("sync_blood_pressure")
+        val SYNC_BODY_PROFILE = booleanPreferencesKey("sync_body_profile")
+        val SYNC_BMR = booleanPreferencesKey("sync_bmr")
         val WORKOUT_SPORT = stringPreferencesKey("workout_sport")
         val WORKOUT_START_EPOCH = longPreferencesKey("workout_start_epoch")
         val WORKOUT_START_STEPS = intPreferencesKey("workout_start_steps")
@@ -189,6 +201,8 @@ class BanditPreferences(private val context: Context) {
             autoHrIntervalMinutes = 10,
             selfieGesture = p[Keys.SELFIE_GESTURE] ?: false,
             autoReconnect = p[Keys.AUTO_RECONNECT] ?: true,
+            autoSpo2Enabled = p[Keys.AUTO_SPO2_ENABLED] ?: true,
+            lastAutoSpo2Epoch = p[Keys.LAST_AUTO_SPO2_EPOCH] ?: 0L,
             metricUnits = p[Keys.METRIC_UNITS] ?: true,
             syncCadence = "30m",
             syncHeartRate = p[Keys.SYNC_HR] ?: true,
@@ -197,6 +211,10 @@ class BanditPreferences(private val context: Context) {
             syncSleep = p[Keys.SYNC_SLEEP] ?: true,
             syncSteps = p[Keys.SYNC_STEPS] ?: true,
             syncCalories = p[Keys.SYNC_CALORIES] ?: false,
+            syncVo2Max = p[Keys.SYNC_VO2_MAX] ?: false,
+            syncBloodPressure = p[Keys.SYNC_BLOOD_PRESSURE] ?: false,
+            syncBodyProfile = p[Keys.SYNC_BODY_PROFILE] ?: false,
+            syncBmr = p[Keys.SYNC_BMR] ?: false,
             activeWorkoutSport = p[Keys.WORKOUT_SPORT],
             activeWorkoutStartEpoch = p[Keys.WORKOUT_START_EPOCH] ?: 0L,
             activeWorkoutStartSteps = p[Keys.WORKOUT_START_STEPS] ?: 0,
@@ -288,6 +306,14 @@ class BanditPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_RECONNECT] = enabled }
     }
 
+    suspend fun setAutoSpo2Enabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SPO2_ENABLED] = enabled }
+    }
+
+    suspend fun setLastAutoSpo2Epoch(epochSec: Long) {
+        context.dataStore.edit { it[Keys.LAST_AUTO_SPO2_EPOCH] = epochSec }
+    }
+
     suspend fun setMetricUnits(metric: Boolean) {
         context.dataStore.edit { it[Keys.METRIC_UNITS] = metric }
     }
@@ -305,6 +331,10 @@ class BanditPreferences(private val context: Context) {
                 "sleep" -> it[Keys.SYNC_SLEEP] = enabled
                 "steps" -> it[Keys.SYNC_STEPS] = enabled
                 "calories" -> it[Keys.SYNC_CALORIES] = enabled
+                "vo2max" -> it[Keys.SYNC_VO2_MAX] = enabled
+                "bp" -> it[Keys.SYNC_BLOOD_PRESSURE] = enabled
+                "body" -> it[Keys.SYNC_BODY_PROFILE] = enabled
+                "bmr" -> it[Keys.SYNC_BMR] = enabled
             }
         }
     }

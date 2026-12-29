@@ -1,8 +1,16 @@
 package com.cmdzero.bandit.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -139,7 +147,7 @@ fun BanditApp(
         }
     }
     val todayLabel = remember(currentDate) {
-        currentDate.format(DateTimeFormatter.ofPattern("EEE, d MMM")) + " · Today"
+        currentDate.format(DateTimeFormatter.ofPattern("EEE d MMM")).uppercase() + " // TODAY"
     }
 
     Box(
@@ -150,28 +158,29 @@ fun BanditApp(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Header
+            // Top Header (RAD Weather-inspired terminal bar)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "Bandit",
-                        fontFamily = GeistSans,
+                        text = "BANDIT",
+                        fontFamily = GeistMono,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
-                        letterSpacing = (-0.8).sp,
+                        fontSize = 22.sp,
+                        letterSpacing = 1.4.sp,
                         color = c.textPrimary
                     )
                     Text(
                         text = todayLabel,
-                        fontFamily = GeistSans,
-                        fontSize = 12.sp,
-                        color = c.textSecondary
+                        fontFamily = GeistMono,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 0.6.sp,
+                        color = c.textTertiary
                     )
                 }
 
@@ -181,7 +190,8 @@ fun BanditApp(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(c.bgPill)
+                            .background(c.bgCard)
+                            .border(1.dp, c.borderSubtle, CircleShape)
                             .clickable { viewModel.cycleThemeMode() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -197,7 +207,7 @@ fun BanditApp(
                         )
                     }
 
-                    // Live Ring Status Pill
+                    // Live Ring Status Pill with animated TerminalPulseDot
                     val dotColor = when (live.connectionState) {
                         ConnectionState.CONNECTED -> c.accentVitals
                         ConnectionState.SCANNING, ConnectionState.CONNECTING -> c.accentActivity
@@ -206,27 +216,27 @@ fun BanditApp(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(c.bgPill)
+                            .background(c.bgCard)
+                            .border(1.dp, c.borderSubtle, CircleShape)
                             .clickable { currentTab = BanditTab.RING }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
+                        TerminalPulseDot(
+                            color = dotColor,
+                            active = live.connectionState != ConnectionState.DISCONNECTED,
+                            size = 7.dp
                         )
                         Text(
                             text = if (live.connectionState == ConnectionState.CONNECTED) {
                                 settings.displayRingName()
                             } else {
-                                "Connect"
+                                "CONNECT"
                             },
-                            fontFamily = GeistSans,
+                            fontFamily = GeistMono,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             color = c.textPrimary,
                             maxLines = 1
                         )
@@ -234,7 +244,7 @@ fun BanditApp(
                             Text(
                                 text = "${live.batteryPercent}%",
                                 fontFamily = GeistMono,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 color = c.textSecondary
                             )
                         }
@@ -251,7 +261,12 @@ fun BanditApp(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     item {
-                        when (currentTab) {
+                        Crossfade(
+                            targetState = currentTab,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "banditTabCrossfade"
+                        ) { activeTab ->
+                        when (activeTab) {
                             BanditTab.TODAY -> TodayScreen(
                                 isFoldWide = isFoldWide,
                                 live = live,
@@ -350,6 +365,7 @@ fun BanditApp(
                                 onAutoHrChange = { viewModel.setAutoHrInterval(it) },
                                 onSelfieChange = { viewModel.setSelfieGesture(it) },
                                 onAutoReconnectChange = { viewModel.setAutoReconnect(it) },
+                                onAutoSpo2Change = { viewModel.setAutoSpo2Enabled(it) },
                                 onUnitsChange = { viewModel.setMetricUnits(it) },
                                 isBatteryUnrestricted = isBatteryUnrestricted,
                                 onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
@@ -359,6 +375,7 @@ fun BanditApp(
                                 onChangeHrThresholds = { hi, lo -> viewModel.setHrThresholds(hi, lo) },
                                 onToast = { viewModel.showToast(it) }
                             )
+                        }
                         }
                     }
                 }
@@ -399,38 +416,52 @@ fun BanditApp(
             }
         }
 
-        // Bevel-style suspended floating pill navigation bar + detached circular quick-sync action button
+        // Terminal-framed floating pill navigation bar + animated circular quick-refresh button
+        val dockRefreshSpin = if (isPullingRing) {
+            val transition = rememberInfiniteTransition(label = "dockRefreshSpin")
+            val a by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 850, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "dockSpinAngle"
+            )
+            a
+        } else 0f
+
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(32.dp),
+                shape = RoundedCornerShape(28.dp),
                 color = c.bgCard,
-                shadowElevation = if (c.isDark) 4.dp else 10.dp,
-                border = BorderStroke(0.75.dp, c.borderBevelTop)
+                shadowElevation = if (c.isDark) 2.dp else 6.dp,
+                border = BorderStroke(1.dp, c.borderSubtle)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DockItem(
-                        label = "Home",
+                        label = "HOME",
                         icon = Icons.Rounded.Home,
                         selected = currentTab == BanditTab.TODAY,
                         onClick = { currentTab = BanditTab.TODAY },
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
-                        label = "Fitness",
+                        label = "FIT",
                         icon = Icons.Rounded.DirectionsRun,
                         selected = currentTab == BanditTab.FITNESS,
                         onClick = {
@@ -440,14 +471,14 @@ fun BanditApp(
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
-                        label = "Sync",
+                        label = "SYNC",
                         icon = Icons.Rounded.Sync,
                         selected = currentTab == BanditTab.SYNC,
                         onClick = { currentTab = BanditTab.SYNC },
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
-                        label = "Settings",
+                        label = "SET",
                         icon = Icons.Rounded.Settings,
                         selected = currentTab == BanditTab.RING,
                         onClick = { currentTab = BanditTab.RING },
@@ -456,23 +487,25 @@ fun BanditApp(
                 }
             }
 
-            // Detached circular quick-refresh button (Bevel-style floating action circle)
+            // Detached circular quick-refresh button with live rotation animation
             Surface(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
                     .clickable(enabled = !isPullingRing) { viewModel.pullFromRingOnly() },
                 shape = CircleShape,
                 color = if (isPullingRing) c.accentVitals else c.bgCard,
-                shadowElevation = if (c.isDark) 4.dp else 10.dp,
-                border = BorderStroke(0.75.dp, c.borderBevelTop)
+                shadowElevation = if (c.isDark) 2.dp else 6.dp,
+                border = BorderStroke(1.dp, if (isPullingRing) c.accentVitals else c.borderSubtle)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Pull latest ring data",
                         tint = if (isPullingRing) c.bgCanvas else c.textPrimary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .size(21.dp)
+                            .graphicsLayer { rotationZ = dockRefreshSpin }
                     )
                 }
             }
@@ -491,8 +524,13 @@ private fun DockItem(
     val c = LocalBanditColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(if (selected) c.bgPill else Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) c.borderSubtle else Color.Transparent,
+                shape = RoundedCornerShape(22.dp)
+            )
             .clickable(onClick = onClick)
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -501,14 +539,15 @@ private fun DockItem(
             imageVector = icon,
             contentDescription = label,
             tint = if (selected) c.textPrimary else c.textTertiary,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            fontFamily = GeistSans,
+            fontFamily = GeistMono,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
+            letterSpacing = 0.5.sp,
             color = if (selected) c.textPrimary else c.textTertiary
         )
     }
@@ -517,7 +556,7 @@ private fun DockItem(
 @Composable
 private fun BevelCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 18.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable () -> Unit
 ) {
@@ -526,7 +565,8 @@ private fun BevelCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
         color = c.bgCard,
-        shadowElevation = if (c.isDark) 0.dp else 2.dp
+        border = BorderStroke(1.dp, c.borderSubtle),
+        shadowElevation = 0.dp
     ) {
         Box(modifier = Modifier.padding(contentPadding)) {
             content()
@@ -670,7 +710,11 @@ private fun TodayScreen(
                     settings.syncSpo2,
                     settings.syncSleep,
                     settings.syncSteps,
-                    settings.syncCalories
+                    settings.syncCalories,
+                    settings.syncVo2Max,
+                    settings.syncBloodPressure,
+                    settings.syncBodyProfile,
+                    settings.syncBmr
                 ).count { it },
                 onSyncNow = onSyncNow
             )
@@ -1342,7 +1386,7 @@ private fun HealthMonitorGrid(
                         Text("%", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
                     }
                     Text(
-                        text = if (live.measuringSpo2) "Rest finger flat · scanning (~40s)…" else "On-demand optical · ~40s · rest flat",
+                        text = if (live.measuringSpo2) "Rest finger flat · scanning (~40s)…" else if (settings.autoSpo2Enabled) "Auto while still · Manual ~40s" else "On-demand optical · ~40s · rest flat",
                         fontFamily = GeistSans,
                         fontSize = 10.5.sp,
                         lineHeight = 14.sp,
@@ -1521,7 +1565,7 @@ private fun HealthMonitorGrid(
                                 .background(c.bgPill)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("In-App", fontFamily = GeistMono, fontSize = 9.sp, color = c.textSecondary)
+                            Text(if (settings.syncBloodPressure) "Sync On" else "In-App", fontFamily = GeistMono, fontSize = 9.sp, color = if (settings.syncBloodPressure) c.accentVitals else c.textSecondary)
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1533,7 +1577,7 @@ private fun HealthMonitorGrid(
                     Text(bpText, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = c.textPrimary)
                     Text(
                         text = buildString {
-                            append("~5s rough estimate · In-app trend only · Not synced")
+                            append(if (settings.syncBloodPressure) "~5s rough estimate · Syncs to Health Connect" else "~5s rough estimate · In-app only (toggle in Sync)")
                             if (settings.lastBpTimeLabel != null) append(" · ${settings.lastBpTimeLabel}")
                         },
                         fontFamily = GeistSans,
@@ -2015,6 +2059,9 @@ private fun SyncedWorkoutsCard(
                                 if (z45 > 0) {
                                     Text("Z4–5 ${z45}m", fontFamily = GeistMono, fontSize = 10.5.sp, color = z45Col)
                                 }
+                                if (w.hrr1MinDrop != null) {
+                                    Text("HRR −${w.hrr1MinDrop}", fontFamily = GeistMono, fontSize = 10.5.sp, color = c.accentVitals)
+                                }
                             }
                         } else {
                             Text(
@@ -2231,6 +2278,28 @@ private fun GoogleSyncScreen(
                 ToggleRow("Steps & Distance", "${live.steps} steps today", settings.syncSteps) { onToggleMetric("steps", it) }
                 HorizontalDivider(color = c.borderSubtle)
                 ToggleRow("Active Calories", "${live.calories} kcal estimated", settings.syncCalories) { onToggleMetric("calories", it) }
+                HorizontalDivider(color = c.borderSubtle)
+                ToggleRow("Est. VO₂ Max", "Heart-rate ratio estimate (Max HR / RHR)", settings.syncVo2Max) { onToggleMetric("vo2max", it) }
+                HorizontalDivider(color = c.borderSubtle)
+                ToggleRow(
+                    "Est. Blood Pressure",
+                    if (settings.lastBpSystolic != null && settings.lastBpDiastolic != null)
+                        "${settings.lastBpSystolic}/${settings.lastBpDiastolic} mmHg · rough optical estimate"
+                    else "Rough optical estimate (off by default)",
+                    settings.syncBloodPressure
+                ) { onToggleMetric("bp", it) }
+                HorizontalDivider(color = c.borderSubtle)
+                ToggleRow(
+                    "Body Weight & Height",
+                    "${settings.profileWeightKg} kg · ${settings.profileHeightCm} cm from Body Profile",
+                    settings.syncBodyProfile
+                ) { onToggleMetric("body", it) }
+                HorizontalDivider(color = c.borderSubtle)
+                ToggleRow(
+                    "Basal Metabolic Rate (BMR)",
+                    "~${CalorieCalculator.bmrPerDay(settings.profileAge, settings.profileWeightKg, settings.profileHeightCm, settings.profileSex)} kcal/day resting burn",
+                    settings.syncBmr
+                ) { onToggleMetric("bmr", it) }
             }
         }
     }
@@ -2266,6 +2335,7 @@ private fun RingSettingsScreen(
     onAutoHrChange: (Int) -> Unit,
     onSelfieChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
+    onAutoSpo2Change: (Boolean) -> Unit,
     onUnitsChange: (Boolean) -> Unit,
     isBatteryUnrestricted: Boolean,
     onRequestBatteryUnrestricted: () -> Unit,
@@ -2612,6 +2682,8 @@ private fun RingSettingsScreen(
                     ToggleRow("Wave-to-Shutter Gesture", "Shake hand to trigger camera", settings.selfieGesture, onSelfieChange)
                     HorizontalDivider(color = c.borderSubtle)
                     ToggleRow("Auto-Reconnect", "Reconnect automatically when in range", settings.autoReconnect, onAutoReconnectChange)
+                    HorizontalDivider(color = c.borderSubtle)
+                    ToggleRow("Auto Blood Oxygen (SpO₂)", "Quiet ~40s scan while still (4h overnight / 6h day)", settings.autoSpo2Enabled, onAutoSpo2Change)
                     HorizontalDivider(color = c.borderSubtle)
                     Row(
                         modifier = Modifier
