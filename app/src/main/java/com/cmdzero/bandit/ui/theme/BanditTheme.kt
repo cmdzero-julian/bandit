@@ -50,37 +50,37 @@ data class BanditColors(
     val isDark: Boolean
 )
 
-// Clean borderless matte dark palette (tonal card lift)
+// Refined Bevel-inspired dark matte palette
 val DarkBanditColors = BanditColors(
-    bgCanvas = Color(0xFF131316),
-    bgCard = Color(0xFF1F2024),
-    bgPill = Color(0xFF2B2C31),
+    bgCanvas = Color(0xFF111216),
+    bgCard = Color(0xFF1C1D22),
+    bgPill = Color(0xFF272930),
     borderSubtle = Color(0x14FFFFFF),
-    borderBevelTop = Color(0x1FFFFFFF),
-    textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFF8E8E93),
-    textTertiary = Color(0xFF636366),
-    accentSleep = Color(0xFF5E5CE6),
-    accentVitals = Color(0xFF30D158),
-    accentActivity = Color(0xFFFF9F0A),
-    accentGoogle = Color(0xFF0A84FF),
+    borderBevelTop = Color(0x22FFFFFF),
+    textPrimary = Color(0xFFF8F9FC),
+    textSecondary = Color(0xFF9497A3),
+    textTertiary = Color(0xFF666A78),
+    accentSleep = Color(0xFF6E72F5),
+    accentVitals = Color(0xFF34D35C),
+    accentActivity = Color(0xFFF59E0B),
+    accentGoogle = Color(0xFF38BDF8),
     isDark = true
 )
 
-// Clean Apple Health / iOS Light grouped palette
+// Crisp Bevel-inspired alabaster & pure-white light palette
 val LightBanditColors = BanditColors(
-    bgCanvas = Color(0xFFF2F2F7),
+    bgCanvas = Color(0xFFF5F6FA),
     bgCard = Color(0xFFFFFFFF),
-    bgPill = Color(0xFFE9E9EE),
-    borderSubtle = Color(0x14000000),
-    borderBevelTop = Color(0x14000000),
-    textPrimary = Color(0xFF000000),
-    textSecondary = Color(0xFF6C6C70),
-    textTertiary = Color(0xFF8E8E93),
-    accentSleep = Color(0xFF5856D6),
-    accentVitals = Color(0xFF28A745),
-    accentActivity = Color(0xFFFF9500),
-    accentGoogle = Color(0xFF007AFF),
+    bgPill = Color(0xFFECEEF4),
+    borderSubtle = Color(0x120F172A),
+    borderBevelTop = Color(0x180F172A),
+    textPrimary = Color(0xFF111318),
+    textSecondary = Color(0xFF636878),
+    textTertiary = Color(0xFF9196A6),
+    accentSleep = Color(0xFF6366F1),
+    accentVitals = Color(0xFF22C55E),
+    accentActivity = Color(0xFFF59E0B),
+    accentGoogle = Color(0xFF0EA5E9),
     isDark = false
 )
 

@@ -364,7 +364,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startScan() {
         bleManager.startScan()
-        showToast("Scanning for Anko / JRing devices…")
+        showToast("Scanning for your smart ring…")
     }
 
     fun stopScan() {

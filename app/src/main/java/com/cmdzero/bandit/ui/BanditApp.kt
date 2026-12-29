@@ -33,9 +33,14 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -207,7 +212,7 @@ fun BanditApp(
                         )
                         Text(
                             text = if (live.connectionState == ConnectionState.CONNECTED) {
-                                live.connectedName ?: "Anko Ring"
+                                settings.displayRingName()
                             } else {
                                 "Connect"
                             },
@@ -234,7 +239,7 @@ fun BanditApp(
                 val isFoldWide = maxWidth >= 600.dp
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 114.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     item {
@@ -341,7 +346,7 @@ fun BanditApp(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 92.dp, start = 20.dp, end = 20.dp)
+                .padding(bottom = 102.dp, start = 20.dp, end = 20.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -368,40 +373,70 @@ fun BanditApp(
             }
         }
 
-        // Clean iOS-style bottom tab bar
-        Box(
+        // Bevel-style suspended floating pill navigation bar + detached circular quick-sync action button
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(c.bgCanvas.copy(alpha = 0.94f))
-                .border(0.5.dp, c.borderSubtle)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(32.dp),
+                color = c.bgCard,
+                shadowElevation = if (c.isDark) 4.dp else 10.dp,
+                border = BorderStroke(0.75.dp, c.borderBevelTop)
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     DockItem(
-                        label = "Today",
-                        icon = Icons.Rounded.Schedule,
+                        label = "Home",
+                        icon = Icons.Rounded.Home,
                         selected = currentTab == BanditTab.TODAY,
                         onClick = { currentTab = BanditTab.TODAY },
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
-                        label = "Google Sync",
+                        label = "Sync",
                         icon = Icons.Rounded.Sync,
                         selected = currentTab == BanditTab.SYNC,
                         onClick = { currentTab = BanditTab.SYNC },
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
-                        label = "Ring",
-                        icon = Icons.Rounded.RadioButtonChecked,
+                        label = "Settings",
+                        icon = Icons.Rounded.Settings,
                         selected = currentTab == BanditTab.RING,
                         onClick = { currentTab = BanditTab.RING },
                         modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Detached circular quick-refresh button (Bevel-style floating action circle)
+            Surface(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isPullingRing) { viewModel.pullFromRingOnly() },
+                shape = CircleShape,
+                color = if (isPullingRing) c.accentVitals else c.bgCard,
+                shadowElevation = if (c.isDark) 4.dp else 10.dp,
+                border = BorderStroke(0.75.dp, c.borderBevelTop)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Pull latest ring data",
+                        tint = if (isPullingRing) c.bgCanvas else c.textPrimary,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -420,16 +455,17 @@ private fun DockItem(
     val c = LocalBanditColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (selected) c.bgPill else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) c.accentGoogle else c.textTertiary,
-            modifier = Modifier.size(21.dp)
+            tint = if (selected) c.textPrimary else c.textTertiary,
+            modifier = Modifier.size(20.dp)
         )
         Spacer(Modifier.height(2.dp))
         Text(
@@ -437,7 +473,7 @@ private fun DockItem(
             fontFamily = GeistSans,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             fontSize = 10.sp,
-            color = if (selected) c.accentGoogle else c.textTertiary
+            color = if (selected) c.textPrimary else c.textTertiary
         )
     }
 }
@@ -445,7 +481,7 @@ private fun DockItem(
 @Composable
 private fun BevelCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 22.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable () -> Unit
 ) {
@@ -453,7 +489,8 @@ private fun BevelCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
-        color = c.bgCard
+        color = c.bgCard,
+        shadowElevation = if (c.isDark) 0.dp else 2.dp
     ) {
         Box(modifier = Modifier.padding(contentPadding)) {
             content()
@@ -557,11 +594,20 @@ private fun TodayScreen(
 
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            DailyOverviewCard(
+            BevelHeroTrioCard(
                 live = live,
                 recovery = effectiveRecovery,
                 overrideSleepMinutes = if (isToday) null else selectedPoint.sleepMinutes,
-                overrideSteps = if (isToday) null else selectedPoint.steps
+                overrideSteps = if (isToday) null else selectedPoint.steps,
+                onOpenStrain = { activePopout = TodayPopout.ACTIVITY },
+                onOpenRecovery = { activePopout = TodayPopout.HEART_RATE },
+                onOpenSleep = { activePopout = TodayPopout.SLEEP }
+            )
+            BevelVitalsAndEnergySection(
+                live = live,
+                recovery = effectiveRecovery,
+                lastSyncTime = lastSyncTime,
+                onOpenHr = { activePopout = TodayPopout.HEART_RATE }
             )
             HealthConnectQuickCard(
                 hcGranted = hcGranted,
@@ -1199,16 +1245,17 @@ private fun HealthMonitorGrid(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Health Monitor", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
-            Text("JRing 0x56ff", fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
+            Text("Health Monitor", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = c.textPrimary)
+            Text("Live Sensors", fontFamily = GeistSans, fontSize = 11.sp, color = c.textTertiary)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             // Heart Rate Tile (tap for popout)
             BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenHrPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Heart Rate", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentVitals))
@@ -1224,8 +1271,15 @@ private fun HealthMonitorGrid(
                         Text("bpm", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
                     }
                     Sparkline(values = live.hrHistory.ifEmpty { listOf(62, 62) }, color = c.accentVitals)
+                    Text(
+                        text = if (live.measuringHr) "Hold still · scanning (~30s)…" else "Auto 10m · Live ~30s",
+                        fontFamily = GeistSans,
+                        fontSize = 10.sp,
+                        color = c.textTertiary,
+                        maxLines = 1
+                    )
                     PillActionButton(
-                        text = if (live.measuringHr) "Stop Scan" else "Measure Live",
+                        text = if (live.measuringHr) "Stop (~30s)" else "Measure (~30s)",
                         onClick = onMeasureHr
                     )
                 }
@@ -1233,7 +1287,7 @@ private fun HealthMonitorGrid(
 
             // SpO2 Tile
             BevelCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Blood Oxygen", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentGoogle))
@@ -1249,15 +1303,15 @@ private fun HealthMonitorGrid(
                         Text("%", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
                     }
                     Text(
-                        text = "On-demand optical sensor (~40s)",
+                        text = if (live.measuringSpo2) "Rest finger flat · scanning (~40s)…" else "On-demand optical · ~40s · rest flat",
                         fontFamily = GeistSans,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         lineHeight = 14.sp,
                         color = c.textSecondary,
-                        modifier = Modifier.height(28.dp)
+                        modifier = Modifier.height(38.dp)
                     )
                     PillActionButton(
-                        text = if (live.measuringSpo2) "Stop SpO₂" else "Check SpO₂",
+                        text = if (live.measuringSpo2) "Stop (~40s)" else "Check (~40s)",
                         onClick = onMeasureSpo2
                     )
                 }
@@ -1267,7 +1321,7 @@ private fun HealthMonitorGrid(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             // Sleep Tile (tap for popout)
             BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenSleepPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Last Sleep", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentSleep))
@@ -1301,12 +1355,13 @@ private fun HealthMonitorGrid(
                         Text("~REM ${remMin}m", fontFamily = GeistMono, fontSize = 9.5.sp, maxLines = 1, softWrap = false, color = Color(0xFF38BDF8))
                         Text("L ${lightMin}m", fontFamily = GeistMono, fontSize = 9.5.sp, maxLines = 1, softWrap = false, color = c.textTertiary)
                     }
+                    Text("Overnight · auto-detected", fontFamily = GeistSans, fontSize = 10.sp, color = c.textTertiary)
                 }
             }
 
             // Steps Tile (tap for popout)
             BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenActivityPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Steps", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentActivity))
@@ -1338,6 +1393,7 @@ private fun HealthMonitorGrid(
                         Text(distStr, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
                         Text("$displayActiveCals kcal", fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
                     }
+                    Text("Updates every 15m", fontFamily = GeistSans, fontSize = 10.sp, color = c.textTertiary)
                 }
             }
         }
@@ -1379,10 +1435,10 @@ private fun HealthMonitorGrid(
                         recovery.rhrBpm != null && recovery.rhrBaseline7d != null -> {
                             val diff = recovery.rhrBpm - recovery.rhrBaseline7d
                             val sign = if (diff > 0) "+" else ""
-                            "7d avg ${recovery.rhrBaseline7d} bpm (${sign}${diff}) · Quiet HR baseline"
+                            "7d avg ${recovery.rhrBaseline7d} bpm (${sign}${diff}) · Auto from 10m HR"
                         }
-                        recovery.rhrBpm != null -> "15th percentile of quiet HR · Ready to sync"
-                        else -> "Waiting for quiet HR sample (40–120 bpm)"
+                        recovery.rhrBpm != null -> "Auto from 10m quiet HR · Ready to sync"
+                        else -> "Auto from 10m quiet HR · Or tap to sample (~30s)"
                     }
                     Text(
                         text = rhrSub,
@@ -1397,13 +1453,13 @@ private fun HealthMonitorGrid(
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.bgPill)
                         .clickable(onClick = onMeasureHr)
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = if (live.measuringHr) "Reading…" else "Sample",
+                        text = if (live.measuringHr) "Scanning…" else "Sample (~30s)",
                         fontFamily = GeistSans,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         color = c.textPrimary
                     )
                 }
@@ -1438,7 +1494,7 @@ private fun HealthMonitorGrid(
                     Text(bpText, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = c.textPrimary)
                     Text(
                         text = buildString {
-                            append("Rough estimate only · Not synced to Google Fit")
+                            append("~5s rough estimate · In-app trend only · Not synced")
                             if (settings.lastBpTimeLabel != null) append(" · ${settings.lastBpTimeLabel}")
                         },
                         fontFamily = GeistSans,
@@ -1452,13 +1508,13 @@ private fun HealthMonitorGrid(
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.bgPill)
                         .clickable(enabled = !isEstimatingBp, onClick = onEstimateBp)
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = if (isEstimatingBp) "Reading…" else "Estimate",
+                        text = if (isEstimatingBp) "Reading…" else "Estimate (~5s)",
                         fontFamily = GeistSans,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         color = c.textPrimary
                     )
                 }
@@ -1891,6 +1947,7 @@ private fun RingSettingsScreen(
     val c = LocalBanditColors.current
     val clipboard = LocalClipboardManager.current
     var showAllBle by remember { mutableStateOf(false) }
+    var showDeveloperDrawer by remember { mutableStateOf(false) }
     var showPackets by remember { mutableStateOf(false) }
     val intervals = listOf(0 to "Off", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "60m")
 
@@ -1938,13 +1995,18 @@ private fun RingSettingsScreen(
                                 color = c.textPrimary
                             )
                             Text(
-                                text = live.connectedAddress ?: settings.savedRingAddress ?: "Not paired yet",
-                                fontFamily = GeistMono,
-                                fontSize = 11.sp,
-                                color = c.textTertiary
+                                text = when (live.connectionState) {
+                                    ConnectionState.CONNECTED -> "Connected & syncing automatically"
+                                    ConnectionState.SCANNING -> "Searching for your ring…"
+                                    ConnectionState.CONNECTING -> "Connecting to your ring…"
+                                    ConnectionState.DISCONNECTED -> if (settings.savedRingAddress != null) "Paired · Tap Scan to reconnect" else "Not paired yet"
+                                },
+                                fontFamily = GeistSans,
+                                fontSize = 12.sp,
+                                color = c.textSecondary
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Column {
                                     Text(live.batteryPercent?.let { "$it%" } ?: "—", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.textPrimary)
                                     Text("Battery", fontFamily = GeistSans, fontSize = 10.sp, color = c.textSecondary)
@@ -1956,17 +2018,17 @@ private fun RingSettingsScreen(
                                 Column {
                                     Text(
                                         text = when (live.connectionState) {
-                                            ConnectionState.CONNECTED -> "BLE OK"
-                                            ConnectionState.SCANNING -> "Scan"
-                                            ConnectionState.CONNECTING -> "Link…"
-                                            ConnectionState.DISCONNECTED -> "Idle"
+                                            ConnectionState.CONNECTED -> "Online"
+                                            ConnectionState.SCANNING -> "Scanning"
+                                            ConnectionState.CONNECTING -> "Linking"
+                                            ConnectionState.DISCONNECTED -> "Offline"
                                         },
-                                        fontFamily = GeistMono,
+                                        fontFamily = GeistSans,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp,
                                         color = if (live.connectionState == ConnectionState.CONNECTED) c.accentVitals else c.textSecondary
                                     )
-                                    Text("0x56ff", fontFamily = GeistSans, fontSize = 10.sp, color = c.textSecondary)
+                                    Text("Status", fontFamily = GeistSans, fontSize = 10.sp, color = c.textSecondary)
                                 }
                             }
                         }
@@ -2072,18 +2134,7 @@ private fun RingSettingsScreen(
                                     .padding(vertical = 11.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Pull Ring", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(c.bgPill)
-                                    .clickable(onClick = onSyncClock)
-                                    .padding(vertical = 11.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("Sync Clock", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                                Text("Refresh Data", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
                             }
                         } else {
                             Box(
@@ -2160,15 +2211,16 @@ private fun RingSettingsScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Nearby Devices", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                             Text(
-                                text = if (showAllBle) "Filter JRing" else "Show all (${scanned.size})",
-                                fontFamily = GeistMono,
+                                text = if (showAllBle) "Rings only" else "Show all (${scanned.size})",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.Medium,
                                 fontSize = 11.sp,
                                 color = c.accentGoogle,
                                 modifier = Modifier.clickable { showAllBle = !showAllBle }
                             )
                         }
                         if (filtered.isEmpty()) {
-                            Text("Looking for SMART_RING / Anko Ring…", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                            Text("Looking for your smart ring nearby…", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         } else {
                             filtered.take(8).forEachIndexed { idx, dev ->
                                 if (idx > 0) HorizontalDivider(color = c.borderSubtle)
@@ -2184,12 +2236,17 @@ private fun RingSettingsScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(dev.name, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = c.textPrimary)
                                             if (dev.isLikelyJRing) {
-                                                Text("JRing", fontFamily = GeistMono, fontSize = 10.sp, color = c.accentVitals)
+                                                Text("Smart Ring", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 10.sp, color = c.accentVitals)
                                             }
                                         }
-                                        Text(dev.address, fontFamily = GeistMono, fontSize = 11.sp, color = c.textTertiary)
+                                        Text(
+                                            text = if (dev.rssi >= -65) "Strong signal" else if (dev.rssi >= -80) "Nearby" else "Weak signal",
+                                            fontFamily = GeistSans,
+                                            fontSize = 11.sp,
+                                            color = c.textTertiary
+                                        )
                                     }
-                                    Text("${dev.rssi} dBm", fontFamily = GeistMono, fontSize = 11.sp, color = c.textSecondary)
+                                    Text("Tap to pair", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = c.accentGoogle)
                                 }
                             }
                         }
@@ -2221,7 +2278,7 @@ private fun RingSettingsScreen(
                 Column {
                     Text("Preferences", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = (-0.1).sp, color = c.textSecondary)
                     Spacer(Modifier.height(6.dp))
-                    ToggleRow("Wave-to-Shutter Gesture", "Shake hand to trigger camera (0x07)", settings.selfieGesture, onSelfieChange)
+                    ToggleRow("Wave-to-Shutter Gesture", "Shake hand to trigger camera", settings.selfieGesture, onSelfieChange)
                     HorizontalDivider(color = c.borderSubtle)
                     ToggleRow("Auto-Reconnect", "Reconnect automatically when in range", settings.autoReconnect, onAutoReconnectChange)
                     HorizontalDivider(color = c.borderSubtle)
@@ -2499,72 +2556,128 @@ private fun RingSettingsScreen(
                 }
             }
 
-            // Collapsible BLE Packet Inspector
+            // Collapsed Developer & Diagnostics Drawer (protocol codes, MAC address, clock sync & packet logs hidden here)
             BevelCard {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showPackets = !showPackets },
+                            .clickable { showDeveloperDrawer = !showDeveloperDrawer },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("BLE Packet Inspector", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.textPrimary)
-                            Text("Live 20-byte JRing GATT log (${packets.size})", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                        Column(Modifier.weight(1f)) {
+                            Text("Developer & Diagnostics", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.textPrimary)
+                            Text("Protocol info, clock sync & raw BLE logs", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.bgPill)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(if (showPackets) "Hide" else "Show", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary)
-                        }
+                        Icon(
+                            imageVector = if (showDeveloperDrawer) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (showDeveloperDrawer) "Collapse" else "Expand",
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    if (showPackets) {
-                        if (packets.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.bgPill)
-                                    .clickable {
-                                        val dump = packets.joinToString("\n") { "${it.time} ${it.direction} ${it.hex} // ${it.note}" }
-                                        clipboard.setText(AnnotatedString(dump))
-                                        onToast("Copied ${packets.size} BLE packets")
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(13.dp))
-                                Text("Copy Packet Log", fontFamily = GeistSans, fontSize = 11.sp, color = c.textPrimary)
+                    if (showDeveloperDrawer) {
+                        HorizontalDivider(color = c.borderSubtle)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.bgCanvas)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Protocol", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text("JRing 0x56ff", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("MAC Address", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text(live.connectedAddress ?: settings.savedRingAddress ?: "Not paired", fontFamily = GeistMono, fontSize = 11.sp, color = c.textPrimary)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Signal (RSSI)", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text(live.rssiDbm?.let { "$it dBm" } ?: "—", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
                             }
                         }
-                        if (packets.isEmpty()) {
-                            Text("No GATT traffic yet — connect your ring to inspect live packets.", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
-                        } else {
-                            packets.take(15).forEach { pkt ->
-                                Column(
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (live.connectionState == ConnectionState.CONNECTED) {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(c.bgCanvas)
-                                        .padding(10.dp)
+                                        .background(c.bgPill)
+                                        .clickable(onClick = onSyncClock)
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(
-                                            text = pkt.direction,
-                                            fontFamily = GeistMono,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
-                                            color = if (pkt.direction == "TX") c.accentGoogle else c.accentVitals
-                                        )
-                                        Text(pkt.time, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                                    Text("Sync Ring Clock", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.bgPill)
+                                    .clickable { showPackets = !showPackets }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (showPackets) "Hide BLE Log" else "BLE Log (${packets.size})",
+                                    fontFamily = GeistSans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = c.textPrimary
+                                )
+                            }
+                        }
+
+                        if (showPackets) {
+                            if (packets.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.bgPill)
+                                        .clickable {
+                                            val dump = packets.joinToString("\n") { "${it.time} ${it.direction} ${it.hex} // ${it.note}" }
+                                            clipboard.setText(AnnotatedString(dump))
+                                            onToast("Copied ${packets.size} BLE packets")
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(13.dp))
+                                    Text("Copy Packet Log", fontFamily = GeistSans, fontSize = 11.sp, color = c.textPrimary)
+                                }
+                            }
+                            if (packets.isEmpty()) {
+                                Text("No GATT traffic yet — connect your ring to inspect live packets.", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                            } else {
+                                packets.take(15).forEach { pkt ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.bgCanvas)
+                                            .padding(10.dp)
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(
+                                                text = pkt.direction,
+                                                fontFamily = GeistMono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp,
+                                                color = if (pkt.direction == "TX") c.accentGoogle else c.accentVitals
+                                            )
+                                            Text(pkt.time, fontFamily = GeistMono, fontSize = 10.sp, color = c.textTertiary)
+                                        }
+                                        Text(pkt.hex, fontFamily = GeistMono, fontSize = 10.sp, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(pkt.note, fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
                                     }
-                                    Text(pkt.hex, fontFamily = GeistMono, fontSize = 10.sp, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(pkt.note, fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
                                 }
                             }
                         }

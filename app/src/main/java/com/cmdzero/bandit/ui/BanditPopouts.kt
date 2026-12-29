@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -77,8 +78,8 @@ fun DaySwitcherBar(
 ) {
     val c = LocalBanditColors.current
     val isToday = selectedDate == todayDate
-    val fmt = remember { DateTimeFormatter.ofPattern("EEE d MMM") }
-    val dateLabel = if (isToday) "Today · ${selectedDate.format(fmt)}" else selectedDate.format(fmt)
+    val fmt = remember { DateTimeFormatter.ofPattern("MMMM d") }
+    val dateLabel = if (isToday) "Today, ${selectedDate.format(fmt)}" else selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -89,7 +90,7 @@ fun DaySwitcherBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(c.bgCard)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -117,12 +118,12 @@ fun DaySwitcherBar(
                     text = dateLabel,
                     fontFamily = GeistSans,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = c.textPrimary
                 )
                 if (!isToday) {
                     Text(
-                        text = "Tap to return to Today",
+                        text = "Tap for Today",
                         fontFamily = GeistSans,
                         fontSize = 10.sp,
                         color = c.accentGoogle
@@ -146,7 +147,7 @@ fun DaySwitcherBar(
         // Compare popout button
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(c.bgCard)
                 .clickable(onClick = onOpenCompare)
                 .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -162,7 +163,7 @@ fun DaySwitcherBar(
         Box(
             modifier = Modifier
                 .size(42.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(if (isPullingRing) c.accentGoogle.copy(alpha = 0.2f) else c.bgCard)
                 .clickable(enabled = !isPullingRing, onClick = onPullRing),
             contentAlignment = Alignment.Center
@@ -170,7 +171,7 @@ fun DaySwitcherBar(
             if (isPullingRing) {
                 Text("···", fontFamily = GeistMono, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accentGoogle)
             } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Pull from ring", tint = c.textPrimary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh from ring (~6s)", tint = c.textPrimary, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -180,10 +181,21 @@ fun DaySwitcherBar(
 fun BanditBottomSheetPopout(
     title: String,
     subtitle: String,
+    heroTint: Color? = null,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
     val c = LocalBanditColors.current
+    val sheetBg = if (heroTint != null) {
+        Brush.verticalGradient(
+            0.0f to heroTint.copy(alpha = if (c.isDark) 0.28f else 0.22f),
+            0.32f to c.bgCard,
+            1.0f to c.bgCard
+        )
+    } else {
+        Brush.verticalGradient(listOf(c.bgCard, c.bgCard))
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -203,7 +215,7 @@ fun BanditBottomSheetPopout(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(c.bgCard)
+                    .background(sheetBg)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -214,7 +226,6 @@ fun BanditBottomSheetPopout(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Drag handle
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -230,14 +241,14 @@ fun BanditBottomSheetPopout(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(title, fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = c.textPrimary)
+                        Text(title, fontFamily = GeistSans, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = c.textPrimary)
                         Text(subtitle, fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                     }
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(c.bgPill)
+                            .background(c.bgPill.copy(alpha = 0.85f))
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center
                     ) {
@@ -261,7 +272,7 @@ fun DayComparePopout(
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    var mode by remember { mutableStateOf("prev") } // "prev" or "avg"
+    var mode by remember { mutableStateOf("prev") }
     val baseline = if (mode == "prev") previousPoint else avg7dPoint
     val baselineLabel = if (mode == "prev") {
         previousPoint?.dateIso ?: "Previous Day"
@@ -320,46 +331,11 @@ fun DayComparePopout(
                 )
             }
         } else {
-            CompareMetricRow(
-                label = "Steps",
-                currentVal = selectedPoint.steps,
-                baseVal = baseline.steps,
-                format = { String.format("%,d", it) },
-                higherIsBetter = true,
-                accent = c.accentActivity
-            )
-            CompareMetricRow(
-                label = "Sleep",
-                currentVal = selectedPoint.sleepMinutes,
-                baseVal = baseline.sleepMinutes,
-                format = { if (it > 0) "${it / 60}h ${it % 60}m" else "—" },
-                higherIsBetter = true,
-                accent = c.accentSleep
-            )
-            CompareMetricRow(
-                label = "Active Burn",
-                currentVal = selectedPoint.calories,
-                baseVal = baseline.calories,
-                format = { "$it kcal" },
-                higherIsBetter = true,
-                accent = c.accentActivity
-            )
-            CompareMetricRow(
-                label = "Resting HR",
-                currentVal = selectedPoint.rhrBpm,
-                baseVal = baseline.rhrBpm,
-                format = { if (it > 0) "$it bpm" else "—" },
-                higherIsBetter = false,
-                accent = c.accentVitals
-            )
-            CompareMetricRow(
-                label = "Readiness",
-                currentVal = selectedPoint.readinessScore,
-                baseVal = baseline.readinessScore,
-                format = { if (it > 0) "$it%" else "—" },
-                higherIsBetter = true,
-                accent = c.accentGoogle
-            )
+            CompareMetricRow("Steps", selectedPoint.steps, baseline.steps, { String.format("%,d", it) }, true, c.accentActivity)
+            CompareMetricRow("Sleep", selectedPoint.sleepMinutes, baseline.sleepMinutes, { if (it > 0) "${it / 60}h ${it % 60}m" else "—" }, true, c.accentSleep)
+            CompareMetricRow("Active Burn", selectedPoint.calories, baseline.calories, { "$it kcal" }, true, c.accentActivity)
+            CompareMetricRow("Resting HR", selectedPoint.rhrBpm, baseline.rhrBpm, { if (it > 0) "$it bpm" else "—" }, false, c.accentVitals)
+            CompareMetricRow("Recovery", selectedPoint.readinessScore, baseline.readinessScore, { if (it > 0) "$it%" else "—" }, true, c.accentGoogle)
         }
     }
 }
@@ -402,20 +378,12 @@ private fun CompareMetricRow(
             Text(label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = c.textPrimary)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(format(currentVal), fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.textPrimary)
-                Text(
-                    text = deltaText,
-                    fontFamily = GeistMono,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = deltaColor
-                )
+                Text(deltaText, fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = deltaColor)
             }
         }
-        // Current day bar
         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.bgCard)) {
             Box(Modifier.fillMaxWidth(curFrac).fillMaxHeight().clip(CircleShape).background(accent))
         }
-        // Baseline bar
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(c.bgCard)) {
                 Box(Modifier.fillMaxWidth(baseFrac).fillMaxHeight().clip(CircleShape).background(c.textTertiary.copy(alpha = 0.5f)))
@@ -438,14 +406,28 @@ fun SleepDetailPopout(
     val deepMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
     val lightMin = (totalMin - deepMin - remMin).coerceAtLeast(0)
-    val goalPct = if (sleepGoalMinutes > 0) ((totalMin * 100f) / sleepGoalMinutes).toInt().coerceIn(0, 150) else 0
+    val goalPct = if (sleepGoalMinutes > 0) ((totalMin * 100f) / sleepGoalMinutes).toInt().coerceIn(0, 100) else 0
 
     BanditBottomSheetPopout(
-        title = "Sleep Breakdown",
-        subtitle = if (totalMin > 0) "${totalMin / 60}h ${totalMin % 60}m · $goalPct% of ${sleepGoalMinutes / 60}h ${sleepGoalMinutes % 60}m goal" else "No sleep blocks recorded",
+        title = "Sleep",
+        subtitle = if (totalMin > 0) "Recorded overnight · ${sleepGoalMinutes / 60}h ${sleepGoalMinutes % 60}m target" else "Wear ring overnight to track sleep",
+        heroTint = Color(0xFF6366F1),
         onDismiss = onDismiss
     ) {
         if (totalMin > 0) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                BevelRingGauge(
+                    label = "",
+                    valueText = "$goalPct%",
+                    subtitleInside = "${totalMin / 60}h ${totalMin % 60}m",
+                    progress = goalPct / 100f,
+                    startColor = Color(0xFF818CF8),
+                    endColor = Color(0xFF4F46E5),
+                    size = 128.dp,
+                    strokeWidth = 10.dp
+                )
+            }
+
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StageStatTile("Deep", "${deepMin}m", "${(deepMin * 100 / totalMin)}%", Color(0xFF6366F1), Modifier.weight(1f))
                 StageStatTile("~REM", "${remMin}m", "${(remMin * 100 / totalMin)}%", Color(0xFF38BDF8), Modifier.weight(1f))
@@ -456,12 +438,12 @@ fun SleepDetailPopout(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(c.bgPill)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("15-Min Hypnogram", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                    Text("Sleep Timeline", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -492,7 +474,7 @@ fun SleepDetailPopout(
                         }
                     }
                     Text(
-                        text = "~REM is estimated from LIGHT stillness blocks + 10m overnight HR elevation & sleep-cycle timing.",
+                        text = "~REM is estimated from overnight stillness blocks combined with 10-minute heart rate shifts.",
                         fontFamily = GeistSans,
                         fontSize = 11.sp,
                         color = c.textTertiary
@@ -503,12 +485,12 @@ fun SleepDetailPopout(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(c.bgPill)
                     .padding(16.dp)
             ) {
                 Text(
-                    text = "Wear the ring overnight and pull in the morning to see Deep, ~REM, and Light sleep stages.",
+                    text = "Wear your ring overnight and it will sync Deep, ~REM, and Light sleep automatically in the morning.",
                     fontFamily = GeistSans,
                     fontSize = 12.sp,
                     color = c.textSecondary
@@ -550,12 +532,29 @@ fun HeartRateDetailPopout(
     val minHr = samples.minOrNull()
     val maxHr = samples.maxOrNull()
     val avgHr = if (samples.isNotEmpty()) samples.average().toInt() else null
+    val rdScore = recovery.readinessScore
 
     BanditBottomSheetPopout(
-        title = "Heart Rate & Zones",
-        subtitle = "10m Auto-HR · Max HR ${settings.maxHrBpm} bpm",
+        title = "Recovery & Heart Rate",
+        subtitle = "Auto-HR every 10m · Live scan takes ~30s",
+        heroTint = Color(0xFF22C55E),
         onDismiss = onDismiss
     ) {
+        if (rdScore != null) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                BevelRingGauge(
+                    label = "",
+                    valueText = "$rdScore%",
+                    subtitleInside = recovery.statusLabel,
+                    progress = rdScore / 100f,
+                    startColor = Color(0xFF84CC16),
+                    endColor = Color(0xFF22C55E),
+                    size = 128.dp,
+                    strokeWidth = 10.dp
+                )
+            }
+        }
+
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StageStatTile("Latest", live.heartRateBpm?.let { "$it" } ?: "—", "bpm", c.accentVitals, Modifier.weight(1f))
             StageStatTile("Resting", recovery.rhrBpm?.let { "$it" } ?: "—", recovery.rhrBaseline7d?.let { "7d $it" } ?: "baseline", c.accentGoogle, Modifier.weight(1f))
@@ -563,13 +562,15 @@ fun HeartRateDetailPopout(
         }
 
         if (samples.size >= 2) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(c.bgPill)
-                    .padding(14.dp)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Text("Heart Rate Timeline", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
                 Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
                     val lo = (samples.minOrNull() ?: 50) - 4
                     val hi = (samples.maxOrNull() ?: 100) + 4
@@ -592,17 +593,17 @@ fun HeartRateDetailPopout(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(c.textPrimary)
                 .clickable {
                     onMeasureHr()
                     onDismiss()
                 }
-                .padding(vertical = 12.dp),
+                .padding(vertical = 13.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (live.measuringHr) "Stop Live HR Scan" else "Start Live HR Scan",
+                text = if (live.measuringHr) "Stop Live HR Scan" else "Start Live HR Scan (~30s · hold still)",
                 fontFamily = GeistSans,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
@@ -647,9 +648,8 @@ fun ActivityDetailPopout(
     } else {
         String.format("%.2f mi", (distMeters / 1000f) * 0.621371f)
     }
-    val goalPct = ((steps * 100f) / 8000f).toInt().coerceIn(0, 200)
+    val strainPct = ((steps / 8000f) * 85f + (activeCals / 500f) * 15f).toInt().coerceIn(0, 100)
 
-    // Aggregate 15-minute 0x10 step blocks into 24 hourly buckets for the selected date
     val hourlySteps = remember(live.stepBlocks, selectedPoint.dateIso) {
         val buckets = IntArray(24)
         val zone = ZoneId.systemDefault()
@@ -665,10 +665,24 @@ fun ActivityDetailPopout(
     val peakHour = if (maxHourly > 0) hourlySteps.indices.maxByOrNull { hourlySteps[it] } else null
 
     BanditBottomSheetPopout(
-        title = "Activity & Active Burn",
-        subtitle = "$goalPct% of 8,000 daily step goal",
+        title = "Strain & Activity",
+        subtitle = "Steps update every 15m · 8,000 daily goal",
+        heroTint = Color(0xFFF59E0B),
         onDismiss = onDismiss
     ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            BevelRingGauge(
+                label = "",
+                valueText = "$strainPct%",
+                subtitleInside = "Strain",
+                progress = strainPct / 100f,
+                startColor = Color(0xFFFBBF24),
+                endColor = Color(0xFFF97316),
+                size = 128.dp,
+                strokeWidth = 10.dp
+            )
+        }
+
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StageStatTile("Steps", String.format("%,d", steps), distLabel, c.accentActivity, Modifier.weight(1f))
             StageStatTile("Active", "$activeCals", "kcal", c.accentVitals, Modifier.weight(1f))
@@ -679,13 +693,13 @@ fun ActivityDetailPopout(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(c.bgPill)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Hourly Steps (0x10)", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                    Text("Hourly Steps", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
                     if (peakHour != null) {
                         Text(
                             text = "Peak %02d:00 · %,d".format(peakHour, maxHourly),
@@ -730,7 +744,7 @@ fun ActivityDetailPopout(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(c.bgPill)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -750,7 +764,7 @@ fun ActivityDetailPopout(
             }
             HorizontalDivider(color = c.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
             Text(
-                text = "Active burn scales to your Body Profile (${settings.profileWeightKg} kg · BMR ~$bmr kcal/d) and Keytel HR bursts. Edit profile on the Ring tab.",
+                text = "Active burn scales to your Body Profile (${settings.profileWeightKg} kg · BMR ~$bmr kcal/d) and heart rate bursts. Edit profile in Settings.",
                 fontFamily = GeistSans,
                 fontSize = 11.sp,
                 color = c.textTertiary
