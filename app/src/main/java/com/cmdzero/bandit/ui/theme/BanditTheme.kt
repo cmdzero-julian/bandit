@@ -1,7 +1,7 @@
 package com.cmdzero.bandit.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -9,22 +9,29 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.cmdzero.bandit.R
 
+@OptIn(ExperimentalTextApi::class)
 val GeistSans = FontFamily(
-    Font(R.font.geist_regular, FontWeight.Normal),
-    Font(R.font.geist_medium, FontWeight.Medium),
-    Font(R.font.geist_semibold, FontWeight.SemiBold),
-    Font(R.font.geist_bold, FontWeight.Bold)
+    Font(R.font.geist_variable, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.geist_variable, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.geist_variable, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.geist_variable, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
 )
 
+@OptIn(ExperimentalTextApi::class)
 val GeistMono = FontFamily(
-    Font(R.font.geist_mono_regular, FontWeight.Normal),
-    Font(R.font.geist_mono_medium, FontWeight.Medium),
-    Font(R.font.geist_mono_semibold, FontWeight.SemiBold)
+    Font(R.font.geist_mono_variable, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.geist_mono_variable, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.geist_mono_variable, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.geist_mono_variable, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
 )
 
 @Immutable
@@ -86,24 +93,26 @@ val LightBanditColors = BanditColors(
 
 val LocalBanditColors = staticCompositionLocalOf { DarkBanditColors }
 
+private val BanditTypography = Typography(
+    headlineSmall = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Bold, fontSize = 26.sp, letterSpacing = (-0.7).sp),
+    titleMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, letterSpacing = (-0.25).sp),
+    bodyMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Normal, fontSize = 13.sp),
+    labelMedium = TextStyle(fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp),
+    labelSmall = TextStyle(fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp)
+)
+
 @Composable
 fun BanditTheme(
-    themeMode: String = "system",
+    darkTheme: Boolean,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val useDark = when (themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> systemDark
-    }
-    val colors = if (useDark) DarkBanditColors else LightBanditColors
-    val m3Scheme = if (useDark) {
+    val colors = if (darkTheme) DarkBanditColors else LightBanditColors
+    val m3Scheme = if (darkTheme) {
         darkColorScheme(
             background = colors.bgCanvas,
             surface = colors.bgCard,
-            primary = colors.accentVitals,
-            secondary = colors.accentGoogle,
+            primary = colors.textPrimary,
+            onPrimary = colors.bgCanvas,
             onBackground = colors.textPrimary,
             onSurface = colors.textPrimary
         )
@@ -111,8 +120,8 @@ fun BanditTheme(
         lightColorScheme(
             background = colors.bgCanvas,
             surface = colors.bgCard,
-            primary = colors.accentVitals,
-            secondary = colors.accentGoogle,
+            primary = colors.textPrimary,
+            onPrimary = colors.bgCanvas,
             onBackground = colors.textPrimary,
             onSurface = colors.textPrimary
         )
@@ -121,6 +130,7 @@ fun BanditTheme(
     CompositionLocalProvider(LocalBanditColors provides colors) {
         MaterialTheme(
             colorScheme = m3Scheme,
+            typography = BanditTypography,
             content = content
         )
     }
