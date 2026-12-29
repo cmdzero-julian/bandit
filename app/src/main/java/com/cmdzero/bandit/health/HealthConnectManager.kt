@@ -209,9 +209,9 @@ class HealthConnectManager(private val context: Context) {
             .map { (minBucket, list) -> (minBucket * 60L) to list.map { it.second }.average().roundToInt() }
             .sortedBy { it.first }
 
-        return sessions
+        val rawMapped = sessions
             .sortedByDescending { it.startTime }
-            .take(30)
+            .take(50)
             .map { rec ->
                 val startSec = rec.startTime.epochSecond
                 val endSec = rec.endTime.epochSecond.coerceAtLeast(startSec + 60L)
@@ -289,6 +289,53 @@ class HealthConnectManager(private val context: Context) {
                     hrr1MinDrop = autoHrrDrop
                 )
             }
+
+        // Deduplicate mirrored workouts across Google Health / Strava / Bandit / Samsung Health / Fit.
+        // Two workouts are treated as the same session if their intervals overlap by >= 50% of the
+        // shorter session OR both start times and durations are within 5 minutes.
+        val genericTitles = setOf("running", "walking", "cycling", "hiking", "workout", "swimming", "yoga", "hiit", "strength training")
+        fun sourcePriority(w: ExternalWorkoutSession): Int = when (w.sourceLabel) {
+            "Strava" -> 5
+            "Bandit" -> 4
+            "Google Health" -> 3
+            "Samsung Health" -> 2
+            "Google Fit" -> 1
+            else -> 0
+        }
+        fun isBetter(candidate: ExternalWorkoutSession, current: ExternalWorkoutSession): Boolean {
+            val candHasHr = candidate.hrSampleCount > 0 || candidate.avgHrBpm != null
+            val currHasHr = current.hrSampleCount > 0 || current.avgHrBpm != null
+            if (candHasHr != currHasHr) return candHasHr
+            val candCustom = candidate.title.lowercase() !in genericTitles && !candidate.title.endsWith("(Bandit)")
+            val currCustom = current.title.lowercase() !in genericTitles && !current.title.endsWith("(Bandit)")
+            if (candCustom != currCustom) return candCustom
+            val pDiff = sourcePriority(candidate) - sourcePriority(current)
+            if (pDiff != 0) return pDiff > 0
+            return candidate.hrSampleCount > current.hrSampleCount
+        }
+        fun isSameWorkout(a: ExternalWorkoutSession, b: ExternalWorkoutSession): Boolean {
+            val aStart = a.startTime.epochSecond
+            val aEnd = a.endTime.epochSecond.coerceAtLeast(aStart + 60L)
+            val bStart = b.startTime.epochSecond
+            val bEnd = b.endTime.epochSecond.coerceAtLeast(bStart + 60L)
+            val overlap = (minOf(aEnd, bEnd) - maxOf(aStart, bStart)).coerceAtLeast(0L)
+            val minDur = minOf(aEnd - aStart, bEnd - bStart).coerceAtLeast(60L)
+            if (overlap.toDouble() / minDur.toDouble() >= 0.50) return true
+            val startDiff = kotlin.math.abs(aStart - bStart)
+            val durDiff = kotlin.math.abs((aEnd - aStart) - (bEnd - bStart))
+            return startDiff <= 300L && durDiff <= 300L
+        }
+
+        val deduped = mutableListOf<ExternalWorkoutSession>()
+        for (w in rawMapped) {
+            val idx = deduped.indexOfFirst { existing -> isSameWorkout(existing, w) }
+            if (idx == -1) {
+                deduped += w
+            } else if (isBetter(w, deduped[idx])) {
+                deduped[idx] = w
+            }
+        }
+        return deduped.sortedByDescending { it.startTime }.take(25)
     }
 
     private fun exerciseTypeLabel(type: Int): String = when (type) {

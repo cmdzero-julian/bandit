@@ -101,6 +101,8 @@ import com.cmdzero.bandit.data.DailyTrendPoint
 import com.cmdzero.bandit.health.BanditHealthAnalytics
 import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.health.ExternalWorkoutSession
+import com.cmdzero.bandit.update.AppUpdateInfo
+import com.cmdzero.bandit.update.BanditUpdater
 import com.cmdzero.bandit.widget.BanditWidgetKind
 import com.cmdzero.bandit.widget.BanditWidgetUpdater
 import com.cmdzero.bandit.health.FullHealthAnalytics
@@ -146,6 +148,9 @@ fun BanditApp(
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
     val syncHistory by viewModel.syncHistory.collectAsState()
     val toast by viewModel.toastMessage.collectAsState()
+    val appUpdateInfo by viewModel.appUpdateInfo.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+    val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsState()
 
     var currentTab by remember { mutableStateOf(BanditTab.TODAY) }
     var currentDate by remember { mutableStateOf(LocalDate.now()) }
@@ -214,6 +219,25 @@ fun BanditApp(
                             tint = c.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+
+                    if (appUpdateInfo?.hasUpdate == true) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.accentActivity.copy(alpha = 0.16f))
+                                .border(1.dp, c.accentActivity.copy(alpha = 0.45f), CircleShape)
+                                .clickable { currentTab = BanditTab.RING }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "UPD #${appUpdateInfo!!.latestBuildNumber}",
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                                color = c.accentActivity
+                            )
+                        }
                     }
 
                     // Live Ring Status Pill with animated TerminalPulseDot
@@ -388,6 +412,11 @@ fun BanditApp(
                                     val ok = BanditWidgetUpdater.requestPinWidget(viewModel.getApplication(), kind)
                                     if (!ok) viewModel.showToast("Add Bandit widgets from your launcher's widget picker")
                                 },
+                                appUpdateInfo = appUpdateInfo,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateDownloadProgress = updateDownloadProgress,
+                                onCheckUpdate = { viewModel.checkForAppUpdate(userInitiated = true) },
+                                onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                                 onToast = { viewModel.showToast(it) }
                             )
                         }
@@ -2071,12 +2100,13 @@ private fun FitnessScreen(
     val savedTrends = remember(settings.dailyTrendsCsv) {
         BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
     }
-    val analytics = remember(live, settings, recovery, savedTrends) {
+    val analytics = remember(live, settings, recovery, savedTrends, importedWorkouts) {
         BanditHealthAnalytics.compute(
             live = live,
             settings = settings,
             recovery = recovery,
-            trends = savedTrends
+            trends = savedTrends,
+            todayWorkouts = importedWorkouts
         )
     }
 
@@ -2651,6 +2681,11 @@ private fun RingSettingsScreen(
     onCalibrateStride: () -> Unit,
     onResetStride: () -> Unit,
     onPinWidget: (BanditWidgetKind) -> Unit,
+    appUpdateInfo: AppUpdateInfo?,
+    isCheckingUpdate: Boolean,
+    updateDownloadProgress: Float?,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -3376,6 +3411,127 @@ private fun RingSettingsScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.sp,
                                     color = c.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // In-App GitHub Releases Updater
+            BevelCard {
+                val context = LocalContext.current
+                val (curVerName, curBuildNum) = remember { BanditUpdater.currentVersion(context) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "App Updates",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = c.textPrimary
+                            )
+                            Text(
+                                text = "Installed v$curVerName · Build #$curBuildNum",
+                                fontFamily = GeistMono,
+                                fontSize = 11.sp,
+                                color = c.textSecondary
+                            )
+                        }
+                        val badgeText = when {
+                            updateDownloadProgress != null -> "${(updateDownloadProgress * 100).toInt()}%"
+                            isCheckingUpdate -> "CHECKING"
+                            appUpdateInfo?.hasUpdate == true -> "BUILD #${appUpdateInfo.latestBuildNumber}"
+                            else -> "UP TO DATE"
+                        }
+                        val badgeColor = if (appUpdateInfo?.hasUpdate == true) c.accentActivity else c.accentVitals
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(badgeColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                                color = badgeColor
+                            )
+                        }
+                    }
+
+                    if (appUpdateInfo?.hasUpdate == true && appUpdateInfo.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = appUpdateInfo.releaseNotes.lines().firstOrNull()?.take(120) ?: "",
+                            fontFamily = GeistSans,
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                            maxLines = 2
+                        )
+                    }
+
+                    if (updateDownloadProgress != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(c.bgPill)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(updateDownloadProgress.coerceIn(0.02f, 1f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(c.accentActivity)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.bgPill)
+                                .clickable(enabled = !isCheckingUpdate && updateDownloadProgress == null) { onCheckUpdate() }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isCheckingUpdate) "Checking..." else "Check GitHub",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = c.textPrimary
+                            )
+                        }
+                        if (appUpdateInfo?.hasUpdate == true) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.textPrimary)
+                                    .clickable(enabled = updateDownloadProgress == null) { onInstallUpdate() }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (updateDownloadProgress != null) {
+                                        "Downloading ${(updateDownloadProgress * 100).toInt()}%"
+                                    } else {
+                                        "Install Build #${appUpdateInfo.latestBuildNumber}"
+                                    },
+                                    fontFamily = GeistSans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = c.bgCard
                                 )
                             }
                         }

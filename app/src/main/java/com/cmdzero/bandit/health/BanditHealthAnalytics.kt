@@ -88,10 +88,11 @@ object BanditHealthAnalytics {
         settings: BanditSettings,
         recovery: RecoveryBreakdown,
         trends: List<DailyTrendPoint>,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        todayWorkouts: List<ExternalWorkoutSession> = emptyList()
     ): FullHealthAnalytics {
         val today = LocalDate.now(zone)
-        val cardio = computeCardio(live, settings, recovery, trends, today, zone)
+        val cardio = computeCardio(live, settings, recovery, trends, today, zone, todayWorkouts)
         val cadence = computeCadence(live, today, zone)
         val sleepDepth = computeSleepDepth(live, trends, today, zone)
         val stress = computeStationaryStress(live, recovery, today, zone)
@@ -105,24 +106,40 @@ object BanditHealthAnalytics {
         recovery: RecoveryBreakdown,
         trends: List<DailyTrendPoint>,
         today: LocalDate,
-        zone: ZoneId
+        zone: ZoneId,
+        todayWorkouts: List<ExternalWorkoutSession>
     ): ZoneCardioSummary {
         val maxHr = settings.maxHrBpm.coerceIn(130, 220)
         val cadenceMin = settings.autoHrIntervalMinutes.coerceIn(5, 30)
 
-        // Use today's timed HR samples; fall back to storedHrHistory if timestamps aren't populated yet
+        val workoutsToday = todayWorkouts.filter { w ->
+            w.startTime.atZone(zone).toLocalDate() == today || w.endTime.atZone(zone).toLocalDate() == today
+        }
+
+        // Start with today's deduplicated workout zone minutes so Cardio Zones always match Synced Workouts
+        var z1 = workoutsToday.sumOf { it.zone1Min }
+        var z2 = workoutsToday.sumOf { it.zone2Min }
+        var z3 = workoutsToday.sumOf { it.zone3Min }
+        var z4 = workoutsToday.sumOf { it.zone4Min }
+        var z5 = workoutsToday.sumOf { it.zone5Min }
+
+        // Add non-workout ring HR samples from today (excluding ticks inside workout windows to avoid double-counting)
         val todayTimedHrs = live.storedHrTimed.mapNotNull { (ringSec, bpm) ->
             if (bpm !in 35..220) return@mapNotNull null
             val inst = JRingProtocol.ringLocalEpochToInstant(ringSec, zone)
-            if (inst.atZone(zone).toLocalDate() == today) bpm else null
+            if (inst.atZone(zone).toLocalDate() != today) return@mapNotNull null
+            val sec = inst.epochSecond
+            val insideWorkout = workoutsToday.any { w ->
+                sec in (w.startTime.epochSecond - 120L)..(w.endTime.epochSecond + 120L)
+            }
+            if (insideWorkout) null else bpm
         }
-        val hrSamples = todayTimedHrs.ifEmpty { live.storedHrHistory.filter { it in 35..220 } }
+        val hrSamples = if (todayTimedHrs.isNotEmpty() || workoutsToday.isNotEmpty()) {
+            todayTimedHrs
+        } else {
+            live.storedHrHistory.filter { it in 35..220 }
+        }
 
-        var z1 = 0
-        var z2 = 0
-        var z3 = 0
-        var z4 = 0
-        var z5 = 0
         hrSamples.forEach { bpm ->
             val pct = bpm.toFloat() / maxHr.toFloat()
             when {

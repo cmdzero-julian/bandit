@@ -249,8 +249,8 @@ object BanditWidgetRenderer {
     /** 4x2 Overview Widget: 3 Dot-Matrix LED Rings (Strain · Recovery · Sleep) + Vitals Footer */
     fun renderOverviewBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
         val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(220, 520) * dp).roundToInt()
-        val h = (heightDp.coerceIn(130, 320) * dp).roundToInt()
+        val w = (widthDp.coerceIn(180, 640) * dp).roundToInt()
+        val h = (heightDp.coerceIn(110, 480) * dp).roundToInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val p = palette(snap.isDark)
@@ -307,8 +307,8 @@ object BanditWidgetRenderer {
     /** 2x2 Vitals & Battery Widget: Compact square terminal tile with 2x2 grid + dot-matrix step bar */
     fun renderVitalsBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
         val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(140, 320) * dp).roundToInt()
-        val h = (heightDp.coerceIn(140, 320) * dp).roundToInt()
+        val w = (widthDp.coerceIn(110, 520) * dp).roundToInt()
+        val h = (heightDp.coerceIn(110, 520) * dp).roundToInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val p = palette(snap.isDark)
@@ -334,8 +334,11 @@ object BanditWidgetRenderer {
         val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 8.5f * dp; typeface = mono }
         val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textPrimary; textSize = 16.5f * dp; typeface = monoBold }
         val midX = w / 2f + 2f * dp
-        val row1Y = 46f * dp
-        val row2Y = 88f * dp
+        val gridTop = 36f * dp
+        val gridBottom = h - 34f * dp
+        val rowH = ((gridBottom - gridTop) / 2f).coerceAtLeast(36f * dp)
+        val row1Y = gridTop + rowH * 0.28f
+        val row2Y = gridTop + rowH * 1.28f
 
         fun drawCell(x: Float, y: Float, label: String, value: String, dotCol: Int) {
             dotP.color = dotCol
@@ -360,7 +363,7 @@ object BanditWidgetRenderer {
             height = 7f * dp,
             progress = (snap.steps / 8000f).coerceIn(0f, 1f),
             litColor = p.accentActivity,
-            cols = 18,
+            cols = ((w - pad * 2f) / (7.5f * dp)).roundToInt().coerceIn(14, 36),
             rows = 1,
             dp = dp,
             p = p
@@ -372,8 +375,8 @@ object BanditWidgetRenderer {
     /** 4x1 Slim Terminal Strip Widget: Steps dot-matrix bar + HR + Sleep + Battery */
     fun renderStripBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
         val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(240, 520) * dp).roundToInt()
-        val h = (heightDp.coerceIn(58, 120) * dp).roundToInt()
+        val w = (widthDp.coerceIn(180, 640) * dp).roundToInt()
+        val h = (heightDp.coerceIn(48, 200) * dp).roundToInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val p = palette(snap.isDark)
@@ -406,7 +409,7 @@ object BanditWidgetRenderer {
             height = 10f * dp,
             progress = (snap.steps / 8000f).coerceIn(0f, 1f),
             litColor = p.accentVitals,
-            cols = 30,
+            cols = ((w - padX * 2f) / (7.5f * dp)).roundToInt().coerceIn(20, 56),
             rows = 2,
             dp = dp,
             p = p

@@ -23,6 +23,8 @@ import com.cmdzero.bandit.health.CalorieCalculator
 import com.cmdzero.bandit.health.ExternalWorkoutSession
 import com.cmdzero.bandit.health.HealthConnectManager
 import com.cmdzero.bandit.health.HealthSyncOptions
+import com.cmdzero.bandit.update.AppUpdateInfo
+import com.cmdzero.bandit.update.BanditUpdater
 import com.cmdzero.bandit.widget.BanditWidgetUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,11 +131,21 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _appUpdateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val appUpdateInfo: StateFlow<AppUpdateInfo?> = _appUpdateInfo.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow<Float?>(null)
+    val updateDownloadProgress: StateFlow<Float?> = _updateDownloadProgress.asStateFlow()
+
     private val shortTimeFmt = DateTimeFormatter.ofPattern("h:mm a")
     private var lastWidgetRefreshMs: Long = 0L
 
     init {
         refreshHealthConnectStatus()
+        checkForAppUpdate(userInitiated = false)
         viewModelScope.launch {
             // Hydrate persisted stats, sleep blocks, HR sparkline, and 15m step blocks immediately on launch
             val s = prefs.settingsFlow.first()
@@ -1039,6 +1051,62 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("Date,SleepMinutes,ReadinessScore,RestingHrBpm,StrainScore,Steps")
             trends.forEach { t ->
                 appendLine("${t.dateIso},${t.sleepMinutes},${t.readinessScore},${t.rhrBpm},${t.strainScore},${t.steps}")
+            }
+        }
+    }
+
+
+    fun checkForAppUpdate(userInitiated: Boolean) {
+        if (_isCheckingUpdate.value || _updateDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            try {
+                val res = BanditUpdater.checkLatestRelease(getApplication())
+                res.onSuccess { info ->
+                    _appUpdateInfo.value = info
+                    if (userInitiated) {
+                        if (info.hasUpdate) {
+                            showToast("Update available: Build #${info.latestBuildNumber}")
+                        } else {
+                            showToast("Bandit is up to date (Build #${info.currentBuildNumber})")
+                        }
+                    }
+                }.onFailure { err ->
+                    if (userInitiated) {
+                        showToast("Update check failed: ${err.message ?: "network error"}")
+                    }
+                }
+            } finally {
+                _isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _appUpdateInfo.value
+        if (info == null || !info.hasUpdate || info.downloadUrl.isBlank()) {
+            checkForAppUpdate(userInitiated = true)
+            return
+        }
+        if (_updateDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _updateDownloadProgress.value = 0f
+            try {
+                val res = BanditUpdater.downloadApk(
+                    context = getApplication(),
+                    downloadUrl = info.downloadUrl,
+                    onProgress = { pct -> _updateDownloadProgress.value = pct }
+                )
+                res.onSuccess { apkFile ->
+                    val launched = BanditUpdater.launchInstaller(getApplication(), apkFile)
+                    if (!launched) {
+                        showToast("Allow 'Install unknown apps' for Bandit, then tap Install again")
+                    }
+                }.onFailure { err ->
+                    showToast("Download failed: ${err.message ?: "network error"}")
+                }
+            } finally {
+                _updateDownloadProgress.value = null
             }
         }
     }

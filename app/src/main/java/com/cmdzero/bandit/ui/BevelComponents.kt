@@ -397,10 +397,12 @@ fun BevelZoneCardioHeroCard(
 ) {
     val c = LocalBanditColors.current
     val cardio = analytics.cardio
-    val z1Col = c.accentVitals
-    val z2Col = c.accentActivity
-    val z3Col = c.accentGoogle
-    val maxZone = maxOf(cardio.zone1Min, cardio.zone2Min, cardio.zone3Min, 30).toFloat()
+    val z1Col = Color(0xFF38BDF8)
+    val z2Col = Color(0xFF22C55E)
+    val z3Col = Color(0xFFF59E0B)
+    val z45Col = Color(0xFFEF4444)
+    val z45 = cardio.zone4Min + cardio.zone5Min
+    val maxZone = maxOf(cardio.zone1Min, cardio.zone2Min, cardio.zone3Min, z45, 30).toFloat()
 
     Surface(
         modifier = Modifier
@@ -421,7 +423,7 @@ fun BevelZoneCardioHeroCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "02 // ZONE 1–3 CARDIO",
+                    text = "02 // CARDIO ZONES",
                     fontFamily = GeistMono,
                     fontWeight = FontWeight.Medium,
                     fontSize = 10.5.sp,
@@ -445,20 +447,20 @@ fun BevelZoneCardioHeroCard(
                 }
             }
 
-            // Dot-matrix Zone 1, Zone 2, Zone 3 rows
+            // Dot-matrix Zone 1–5 rows (unified with Synced Workouts)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TerminalZoneRow("Z1 RECOVERY", "50–60%", cardio.zone1Min, (cardio.zone1Min / maxZone).coerceIn(0.04f, 1f), z1Col)
-                TerminalZoneRow("Z2 AEROBIC", "60–70%", cardio.zone2Min, (cardio.zone2Min / maxZone).coerceIn(0.04f, 1f), z2Col)
-                TerminalZoneRow("Z3 TEMPO", "70–80%", cardio.zone3Min, (cardio.zone3Min / maxZone).coerceIn(0.04f, 1f), z3Col)
+                TerminalZoneRow("Z1 RECOVERY", "50–60%", cardio.zone1Min, if (cardio.zone1Min > 0) (cardio.zone1Min / maxZone).coerceIn(0.06f, 1f) else 0f, z1Col)
+                TerminalZoneRow("Z2 AEROBIC", "60–70%", cardio.zone2Min, if (cardio.zone2Min > 0) (cardio.zone2Min / maxZone).coerceIn(0.06f, 1f) else 0f, z2Col)
+                TerminalZoneRow("Z3 TEMPO", "70–80%", cardio.zone3Min, if (cardio.zone3Min > 0) (cardio.zone3Min / maxZone).coerceIn(0.06f, 1f) else 0f, z3Col)
+                TerminalZoneRow("Z4–5 PEAK", "80–100%", z45, if (z45 > 0) (z45 / maxZone).coerceIn(0.06f, 1f) else 0f, z45Col)
             }
 
-            val z45 = cardio.zone4Min + cardio.zone5Min
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (z45 > 0) "Z4–Z5 PEAK: ${z45}M · MAX HR ${settings.maxHrBpm}" else "MAX HR ${settings.maxHrBpm} BPM · AUTO 10M HR",
+                    text = "ACTIVE ${cardio.totalZoneMin}M · MAX HR ${settings.maxHrBpm} BPM",
                     fontFamily = GeistMono,
                     fontSize = 10.sp,
                     color = c.textTertiary

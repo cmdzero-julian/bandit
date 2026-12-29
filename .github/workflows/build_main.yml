@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-bandit-apk:
     runs-on: ubuntu-latest
@@ -33,3 +36,18 @@ jobs:
         with:
           name: Bandit-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish GitHub Release for In-App Updater
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          TAG="build-${{ github.run_number }}"
+          NOTES=$(git log -1 --pretty=%B)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH#Bandit-debug.apk" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH#Bandit-debug.apk" \
+              --title "Bandit Build #${{ github.run_number }}" \
+              --notes "$NOTES" \
+              --latest
+          fi
