@@ -18,7 +18,9 @@ import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.health.BanditSyncWorker
 import com.cmdzero.bandit.health.BatteryNotifier
+import com.cmdzero.bandit.health.BanditHealthAnalytics
 import com.cmdzero.bandit.health.CalorieCalculator
+import com.cmdzero.bandit.health.ExternalWorkoutSession
 import com.cmdzero.bandit.health.HealthConnectManager
 import com.cmdzero.bandit.health.HealthSyncOptions
 import kotlinx.coroutines.delay
@@ -96,6 +98,18 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _isEstimatingBp = MutableStateFlow(false)
     val isEstimatingBp: StateFlow<Boolean> = _isEstimatingBp.asStateFlow()
+
+    private val _isMeasuringHrr = MutableStateFlow(false)
+    val isMeasuringHrr: StateFlow<Boolean> = _isMeasuringHrr.asStateFlow()
+
+    private val _hcReadWorkoutsGranted = MutableStateFlow(false)
+    val hcReadWorkoutsGranted: StateFlow<Boolean> = _hcReadWorkoutsGranted.asStateFlow()
+
+    private val _importedWorkouts = MutableStateFlow<List<ExternalWorkoutSession>>(emptyList())
+    val importedWorkouts: StateFlow<List<ExternalWorkoutSession>> = _importedWorkouts.asStateFlow()
+
+    private val _isLoadingWorkouts = MutableStateFlow(false)
+    val isLoadingWorkouts: StateFlow<Boolean> = _isLoadingWorkouts.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -193,6 +207,12 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     val deepMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
                     val remMin = d.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+                    val analytics = BanditHealthAnalytics.compute(
+                        live = d,
+                        settings = sCur,
+                        recovery = rec,
+                        trends = BanditPreferences.parseDailyTrends(sCur.dailyTrendsCsv)
+                    )
                     prefs.recordDailyTrend(
                         DailyTrendPoint(
                             dateIso = todayIso,
@@ -204,7 +224,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                             calories = activeCals,
                             deepMinutes = deepMin,
                             remMinutes = remMin,
-                            spo2Pct = d.spo2Percent ?: 0
+                            spo2Pct = d.spo2Percent ?: 0,
+                            cardioLoad = analytics.cardio.cardioLoadToday,
+                            bedtimeMinOfDay = analytics.sleepDepth.bedtimeMinOfDay ?: -1
                         )
                     )
                 }
@@ -349,6 +371,36 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _hcAvailable.value = healthConnect.isAvailable()
             _hcGranted.value = healthConnect.hasAllPermissions()
+            _hcReadWorkoutsGranted.value = healthConnect.hasReadWorkoutPermissions()
+            if (_hcReadWorkoutsGranted.value) {
+                refreshImportedWorkouts()
+            }
+        }
+    }
+
+    fun refreshImportedWorkouts(showFeedback: Boolean = false) {
+        viewModelScope.launch {
+            _isLoadingWorkouts.value = true
+            val canRead = healthConnect.hasReadWorkoutPermissions()
+            _hcReadWorkoutsGranted.value = canRead
+            if (canRead) {
+                val list = healthConnect.readRecentWorkouts(
+                    maxHrBpm = settings.value.maxHrBpm,
+                    ringHrTimed = liveData.value.storedHrTimed,
+                    lookbackDays = 14
+                )
+                _importedWorkouts.value = list
+                if (showFeedback) {
+                    val fitCount = list.count { !it.isFromBandit }
+                    showToast(
+                        if (list.isEmpty()) "No workouts found in Health Connect (last 14d)"
+                        else "Loaded ${list.size} workouts ($fitCount external)"
+                    )
+                }
+            } else if (showFeedback) {
+                showToast("Grant Health Connect read access to import Fit workouts")
+            }
+            _isLoadingWorkouts.value = false
         }
     }
 
@@ -445,6 +497,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                         prefs.appendSyncHistory(nowStr, result.recordsWritten, result.summary)
                     }
                 }
+                refreshImportedWorkouts()
                 showToast(
                     if (result.recordsWritten > 0) "Synced ${result.recordsWritten} records to Health Connect"
                     else result.summary
@@ -599,9 +652,52 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     prefs.saveLastSyncTime(nowStr)
                     prefs.appendSyncHistory(nowStr, res.recordsWritten, res.summary)
                 }
-                showToast("Saved ${res.summary} → Google Fit")
+                showToast("Saved ${res.summary} → Google Fit · Measuring 1m HRR…")
+                if (liveData.value.connectionState == ConnectionState.CONNECTED) {
+                    val peakHint = windowHrs.maxOfOrNull { it.second } ?: liveData.value.heartRateBpm
+                    runHrrCooldownCheck(peakHint)
+                }
             } else {
                 showToast(res.summary)
+            }
+        }
+    }
+
+    /**
+     * 1-Minute Heart Rate Recovery (HRR) check:
+     * Streams live HR for 60s after exercise (or on demand), captures starting/peak BPM and 60s cooldown BPM,
+     * and records the recovery drop (HR_peak - HR_60s).
+     */
+    fun runHrrCooldownCheck(peakHrHint: Int? = null) {
+        if (_isMeasuringHrr.value) return
+        if (liveData.value.connectionState != ConnectionState.CONNECTED) {
+            showToast("Connect your ring to measure 1-minute HRR")
+            return
+        }
+        viewModelScope.launch {
+            _isMeasuringHrr.value = true
+            showToast("1m HRR cooldown started — rest quietly for 60s")
+            bleManager.startLiveHeartRate()
+            var peakHr = peakHrHint ?: (liveData.value.heartRateBpm ?: 0)
+            var endHr = liveData.value.heartRateBpm ?: 0
+            // Sample every 2s for 60 seconds
+            repeat(30) { idx ->
+                delay(2000)
+                val cur = liveData.value.heartRateBpm
+                if (cur != null && cur in 40..220) {
+                    if (idx < 10 && cur > peakHr) peakHr = cur
+                    endHr = cur
+                }
+            }
+            bleManager.stopLiveHeartRate()
+            _isMeasuringHrr.value = false
+            if (peakHr in 50..220 && endHr in 40..220) {
+                val drop = (peakHr - endHr).coerceAtLeast(0)
+                val nowStr = LocalTime.now().format(shortTimeFmt)
+                prefs.recordHrrResult(drop, peakHr, nowStr)
+                showToast("1m HRR: −$drop bpm (from $peakHr → $endHr bpm)")
+            } else {
+                showToast("Could not lock HR during 1m cooldown — try again")
             }
         }
     }

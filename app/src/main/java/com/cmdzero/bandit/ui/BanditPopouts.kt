@@ -55,7 +55,9 @@ import com.cmdzero.bandit.ble.RingLiveData
 import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.data.DailyTrendPoint
+import com.cmdzero.bandit.health.ActivityCadenceAnalytics
 import com.cmdzero.bandit.health.CalorieCalculator
+import com.cmdzero.bandit.health.SleepDepthAnalytics
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
@@ -399,6 +401,7 @@ fun SleepDetailPopout(
     selectedPoint: DailyTrendPoint,
     isToday: Boolean,
     sleepGoalMinutes: Int,
+    sleepDepth: SleepDepthAnalytics? = null,
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -479,6 +482,64 @@ fun SleepDetailPopout(
                         fontSize = 11.sp,
                         color = c.textTertiary
                     )
+                }
+            }
+
+            // Sleep Depth, Efficiency, Overnight HR Dip & Consistency
+            if (isToday && sleepDepth != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageStatTile(
+                        label = "Efficiency",
+                        value = sleepDepth.sleepEfficiencyPct?.let { "$it%" } ?: "—",
+                        pct = "Awake ${sleepDepth.wasoMinutes}m",
+                        color = c.accentVitals,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StageStatTile(
+                        label = "HR Dip",
+                        value = sleepDepth.hrDipPct?.let { "${it}%" } ?: "—",
+                        pct = sleepDepth.overnightAvgHr?.let { "Avg $it bpm" } ?: "Overnight",
+                        color = c.accentSleep,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StageStatTile(
+                        label = "Lowest HR",
+                        value = sleepDepth.overnightLowestHr?.toString() ?: "—",
+                        pct = sleepDepth.lowestHrTimeLabel ?: "Nadir",
+                        color = c.accentGoogle,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (sleepDepth.dipTimingLabel != null || sleepDepth.consistencyLabel != null || sleepDepth.bedtimeLabel != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(c.bgPill)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("Overnight Recovery Signals", fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textSecondary)
+                        if (sleepDepth.bedtimeLabel != null && sleepDepth.wakeTimeLabel != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Window", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text("${sleepDepth.bedtimeLabel} → ${sleepDepth.wakeTimeLabel}", fontFamily = GeistMono, fontSize = 12.sp, color = c.textPrimary)
+                            }
+                        }
+                        if (sleepDepth.dipTimingLabel != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("HR Dip Timing", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text(sleepDepth.dipTimingLabel, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = c.textPrimary)
+                            }
+                        }
+                        if (sleepDepth.consistencyLabel != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Consistency", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                                Text(sleepDepth.consistencyLabel, fontFamily = GeistSans, fontSize = 12.sp, color = c.textPrimary)
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -619,6 +680,7 @@ fun ActivityDetailPopout(
     settings: BanditSettings,
     selectedPoint: DailyTrendPoint,
     isToday: Boolean,
+    cadence: ActivityCadenceAnalytics? = null,
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
@@ -687,6 +749,14 @@ fun ActivityDetailPopout(
             StageStatTile("Steps", String.format("%,d", steps), distLabel, c.accentActivity, Modifier.weight(1f))
             StageStatTile("Active", "$activeCals", "kcal", c.accentVitals, Modifier.weight(1f))
             StageStatTile("Est. Total", "${bmr + activeCals}", "incl. BMR", c.accentGoogle, Modifier.weight(1f))
+        }
+
+        if (isToday && cadence != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StageStatTile("Brisk Min", "${cadence.activeMinutes}m", "≥60 spm", c.accentVitals, Modifier.weight(1f))
+                StageStatTile("Peak Pace", if (cadence.peakCadenceSpm > 0) "${cadence.peakCadenceSpm}" else "—", "steps/min", c.accentActivity, Modifier.weight(1f))
+                StageStatTile("Move Hrs", "${cadence.moveHours}/${cadence.targetMoveHours}", "≥250/hr", c.accentGoogle, Modifier.weight(1f))
+            }
         }
 
         if (maxHourly > 0) {

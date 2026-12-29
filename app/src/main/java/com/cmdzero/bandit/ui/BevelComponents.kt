@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmdzero.bandit.ble.ConnectionState
 import com.cmdzero.bandit.ble.RingLiveData
+import com.cmdzero.bandit.data.BanditSettings
+import com.cmdzero.bandit.health.BaselineAlertLevel
+import com.cmdzero.bandit.health.BaselineMonitorSummary
+import com.cmdzero.bandit.health.FullHealthAnalytics
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
@@ -253,10 +257,280 @@ private fun buildCoachingLine(
  * 1) Today's Heart Rate card (Highest / Lowest / Average + mini circular gauge + last updated)
  * 2) Segmented vertical-tick Energy Bank bar (Bevel's signature green battery bar)
  */
+/**
+ * Bevel-style Cardio & Zones 1–3 Hero Card (placed right below the 3-ring Hero Trio):
+ * Highlights Zone 1 (Recovery), Zone 2 (Aerobic Base), Zone 3 (Tempo) minutes +
+ * Cardio Load (TRIMP Acute/Chronic status), 1-min Heart Rate Recovery (HRR), and Est. VO2 Max.
+ */
+@Composable
+fun BevelZoneCardioHeroCard(
+    analytics: FullHealthAnalytics,
+    settings: BanditSettings,
+    isMeasuringHrr: Boolean,
+    onMeasureHrr: () -> Unit,
+    onOpenHr: () -> Unit
+) {
+    val c = LocalBanditColors.current
+    val cardio = analytics.cardio
+    val z1Col = Color(0xFF38BDF8)
+    val z2Col = Color(0xFF22C55E)
+    val z3Col = Color(0xFFF59E0B)
+    val zTotal = cardio.zone1to3Min.coerceAtLeast(1)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onOpenHr),
+        shape = RoundedCornerShape(24.dp),
+        color = c.bgCard,
+        shadowElevation = if (c.isDark) 0.dp else 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Zone 1–3 Cardio",
+                        fontFamily = GeistSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = "Max HR ${settings.maxHrBpm} bpm · Auto 10m HR",
+                        fontFamily = GeistSans,
+                        fontSize = 11.sp,
+                        color = c.textTertiary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(c.bgPill)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Load ${cardio.cardioLoadToday} · ${cardio.loadStatusLabel}",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 10.5.sp,
+                        color = c.textPrimary
+                    )
+                }
+            }
+
+            // Prominent 3-column Zone 1 / Zone 2 / Zone 3 tiles
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BevelZonePill("Zone 1", "Recovery", cardio.zone1Min, z1Col, Modifier.weight(1f))
+                BevelZonePill("Zone 2", "Aerobic", cardio.zone2Min, z2Col, Modifier.weight(1f))
+                BevelZonePill("Zone 3", "Tempo", cardio.zone3Min, z3Col, Modifier.weight(1f))
+            }
+
+            // Proportional Zone 1–3 split bar
+            if (cardio.zone1to3Min > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(CircleShape)
+                        .background(c.bgPill),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (cardio.zone1Min > 0) {
+                        Box(Modifier.weight(cardio.zone1Min.toFloat() / zTotal).fillMaxSize().background(z1Col))
+                    }
+                    if (cardio.zone2Min > 0) {
+                        Box(Modifier.weight(cardio.zone2Min.toFloat() / zTotal).fillMaxSize().background(z2Col))
+                    }
+                    if (cardio.zone3Min > 0) {
+                        Box(Modifier.weight(cardio.zone3Min.toFloat() / zTotal).fillMaxSize().background(z3Col))
+                    }
+                }
+            }
+
+            val z45 = cardio.zone4Min + cardio.zone5Min
+            if (z45 > 0 || cardio.acute7dAvg != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (z45 > 0) "Zone 4–5 peak: ${z45}m" else "Aerobic base focus (Z1–Z3)",
+                        fontFamily = GeistSans,
+                        fontSize = 11.sp,
+                        color = c.textSecondary
+                    )
+                    if (cardio.acute7dAvg != null) {
+                        val chronicStr = cardio.chronic28dAvg?.let { " / 28d $it" } ?: ""
+                        Text(
+                            text = "7d avg ${cardio.acute7dAvg}$chronicStr",
+                            fontFamily = GeistMono,
+                            fontSize = 10.5.sp,
+                            color = c.textTertiary
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = c.borderSubtle)
+
+            // Bevel Fitness 2-tile footer: 1-min HRR & Est. VO2 Max
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgCanvas)
+                        .clickable(enabled = !isMeasuringHrr, onClick = onMeasureHrr)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("HRR (1 min)", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                        Text(
+                            text = if (isMeasuringHrr) "60s…" else "Check",
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
+                            color = c.accentGoogle
+                        )
+                    }
+                    Text(
+                        text = settings.lastHrrDropBpm?.let { "−$it bpm" } ?: "—",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = if (isMeasuringHrr) "Rest quietly · 60s scan" else settings.lastHrrTimeLabel?.let { "Last $it · ~60s scan" } ?: "Post-workout · ~60s",
+                        fontFamily = GeistSans,
+                        fontSize = 10.sp,
+                        color = c.textTertiary,
+                        maxLines = 1
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgCanvas)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text("Est. VO₂ Max", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
+                    Text(
+                        text = cardio.estVo2Max?.let { String.format("%.1f", it) } ?: "—",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = "Resting-HR estimate",
+                        fontFamily = GeistSans,
+                        fontSize = 10.sp,
+                        color = c.textTertiary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BevelZonePill(
+    zoneTitle: String,
+    subtitle: String,
+    minutes: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalBanditColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.bgCanvas)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+            Text(zoneTitle, fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = c.textPrimary)
+        }
+        Text(
+            text = "${minutes}m",
+            fontFamily = GeistMono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            color = color
+        )
+        Text(subtitle, fontFamily = GeistSans, fontSize = 10.sp, color = c.textTertiary)
+    }
+}
+
+@Composable
+fun BevelBaselineStatusBanner(baseline: BaselineMonitorSummary) {
+    val c = LocalBanditColors.current
+    val dotCol = when (baseline.level) {
+        BaselineAlertLevel.NORMAL -> c.accentVitals
+        BaselineAlertLevel.WATCH -> c.accentActivity
+        BaselineAlertLevel.OUT_OF_RANGE -> Color(0xFFEF4444)
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = c.bgCard,
+        shadowElevation = if (c.isDark) 0.dp else 1.5.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(dotCol))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = baseline.headline,
+                    fontFamily = GeistSans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = c.textPrimary
+                )
+                Text(
+                    text = baseline.detail,
+                    fontFamily = GeistSans,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = c.textSecondary
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun BevelVitalsAndEnergySection(
     live: RingLiveData,
     recovery: RecoveryBreakdown,
+    analytics: FullHealthAnalytics,
     lastSyncTime: String,
     onOpenHr: () -> Unit
 ) {
@@ -358,6 +632,84 @@ fun BevelVitalsAndEnergySection(
                         strokeWidth = 6.5.dp
                     )
                 }
+            }
+        }
+
+        // Bevel-style Stationary HR Stress Card (honest non-active HR elevation proxy, no fabricated HRV)
+        val st = analytics.stress
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onOpenHr),
+            shape = RoundedCornerShape(22.dp),
+            color = c.bgCard,
+            shadowElevation = if (c.isDark) 0.dp else 2.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val sDot = when {
+                                (st.current ?: 0) > 75 -> Color(0xFFEF4444)
+                                (st.current ?: 0) > 50 -> c.accentActivity
+                                else -> c.accentVitals
+                            }
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(sDot))
+                            Text(
+                                text = "Today's stress (HR)",
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = c.textPrimary
+                            )
+                        }
+                        Text(
+                            text = if (st.sampleCount > 0) "Stationary HR elevation · ${st.sampleCount} quiet samples" else "Needs daytime stationary HR + step blocks",
+                            fontFamily = GeistSans,
+                            fontSize = 11.sp,
+                            color = c.textTertiary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        BevelMiniStat(
+                            value = st.highest?.toString() ?: "—",
+                            label = "Highest",
+                            color = Color(0xFFEF4444)
+                        )
+                        BevelMiniStat(
+                            value = st.lowest?.toString() ?: "—",
+                            label = "Lowest",
+                            color = Color(0xFF06B6D4)
+                        )
+                        BevelMiniStat(
+                            value = st.average?.toString() ?: "—",
+                            label = "Average",
+                            color = c.accentVitals
+                        )
+                    }
+                }
+
+                BevelRingGauge(
+                    label = "",
+                    valueText = st.current?.toString() ?: "—",
+                    subtitleInside = st.statusLabel,
+                    progress = ((st.current ?: 15) / 100f).coerceIn(0.08f, 1f),
+                    startColor = Color(0xFF4ADE80),
+                    endColor = Color(0xFFF97316),
+                    size = 70.dp,
+                    strokeWidth = 6.5.dp
+                )
             }
         }
 

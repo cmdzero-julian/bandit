@@ -17,7 +17,10 @@ import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Percentage
+import kotlin.math.roundToInt
 import com.cmdzero.bandit.ble.DecodedPacket
 import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.ble.RingLiveData
@@ -47,6 +50,28 @@ data class HealthSyncResult(
     val summary: String
 )
 
+data class ExternalWorkoutSession(
+    val id: String,
+    val title: String,
+    val exerciseType: Int,
+    val sourcePackage: String,
+    val sourceLabel: String,
+    val startTime: Instant,
+    val endTime: Instant,
+    val durationMinutes: Int,
+    val avgHrBpm: Int?,
+    val maxHrBpm: Int?,
+    val hrSampleCount: Int,
+    val zone1Min: Int,
+    val zone2Min: Int,
+    val zone3Min: Int,
+    val zone4Min: Int,
+    val zone5Min: Int,
+    val cardioLoad: Int
+) {
+    val isFromBandit: Boolean get() = sourcePackage == "com.cmdzero.bandit"
+}
+
 class HealthConnectManager(private val context: Context) {
 
     val requiredPermissions: Set<String> = setOf(
@@ -58,7 +83,9 @@ class HealthConnectManager(private val context: Context) {
         HealthPermission.getWritePermission(DistanceRecord::class),
         HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
         HealthPermission.getWritePermission(ExerciseSessionRecord::class),
-        HealthPermission.getWritePermission(StepsCadenceRecord::class)
+        HealthPermission.getWritePermission(StepsCadenceRecord::class),
+        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+        HealthPermission.getReadPermission(HeartRateRecord::class)
     )
 
     fun isAvailable(): Boolean {
@@ -74,6 +101,165 @@ class HealthConnectManager(private val context: Context) {
         val granted = runCatching { client.permissionController.getGrantedPermissions() }
             .getOrDefault(emptySet())
         return granted.containsAll(requiredPermissions)
+    }
+
+    suspend fun hasReadWorkoutPermissions(): Boolean {
+        val client = clientOrNull() ?: return false
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+        return granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
+    }
+
+    /**
+     * Read-only import of recent workouts (Google Fit, Bandit, or any Health Connect app)
+     * paired with Health Connect + ring HR samples in each workout window to compute
+     * Zone 1–5 minutes and Cardio Load. Never writes imported sessions back to Health Connect.
+     */
+    suspend fun readRecentWorkouts(
+        maxHrBpm: Int,
+        ringHrTimed: List<Pair<Long, Int>>,
+        lookbackDays: Long = 14
+    ): List<ExternalWorkoutSession> {
+        val client = clientOrNull() ?: return emptyList()
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+        if (!granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
+            return emptyList()
+        }
+
+        val now = Instant.now()
+        val since = now.minus(lookbackDays, ChronoUnit.DAYS)
+        val zone = ZoneId.systemDefault()
+        val safeMaxHr = maxHrBpm.coerceIn(130, 220)
+
+        val sessions = runCatching {
+            client.readRecords(
+                ReadRecordsRequest(
+                    recordType = ExerciseSessionRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(since, now)
+                )
+            ).records
+        }.getOrDefault(emptyList())
+
+        if (sessions.isEmpty()) return emptyList()
+
+        // Collect HR samples from Health Connect (if READ_HEART_RATE granted) + local ring HR
+        val allHrPoints = mutableListOf<Pair<Long, Int>>() // epochSec -> bpm
+        if (granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
+            val hrRecords = runCatching {
+                client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(since, now)
+                    )
+                ).records
+            }.getOrDefault(emptyList())
+            hrRecords.forEach { rec ->
+                rec.samples.forEach { s ->
+                    val bpm = s.beatsPerMinute.toInt()
+                    if (bpm in 35..230) {
+                        allHrPoints += s.time.epochSecond to bpm
+                    }
+                }
+            }
+        }
+        ringHrTimed.forEach { (ringTs, bpm) ->
+            if (bpm in 35..230) {
+                val epoch = JRingProtocol.ringLocalEpochToInstant(ringTs, zone).epochSecond
+                if (epoch >= since.epochSecond && epoch <= now.epochSecond) {
+                    allHrPoints += epoch to bpm
+                }
+            }
+        }
+        // Deduplicate HR points into 60-second buckets so synced ring HR isn't double-counted
+        val dedupHr = allHrPoints
+            .groupBy { it.first / 60L }
+            .map { (minBucket, list) -> (minBucket * 60L) to list.map { it.second }.average().roundToInt() }
+            .sortedBy { it.first }
+
+        return sessions
+            .sortedByDescending { it.startTime }
+            .take(30)
+            .map { rec ->
+                val startSec = rec.startTime.epochSecond
+                val endSec = rec.endTime.epochSecond.coerceAtLeast(startSec + 60L)
+                val durMin = ((endSec - startSec) / 60.0).roundToInt().coerceAtLeast(1)
+
+                // Include samples inside workout window (±3m margin for 10m periodic ring HR)
+                val windowHr = dedupHr
+                    .filter { it.first in (startSec - 180L)..(endSec + 180L) }
+                    .map { it.second }
+
+                var c1 = 0; var c2 = 0; var c3 = 0; var c4 = 0; var c5 = 0
+                windowHr.forEach { bpm ->
+                    val pct = bpm.toFloat() / safeMaxHr.toFloat()
+                    when {
+                        pct >= 0.90f -> c5++
+                        pct >= 0.80f -> c4++
+                        pct >= 0.70f -> c3++
+                        pct >= 0.60f -> c2++
+                        else -> c1++
+                    }
+                }
+                val totalHits = (c1 + c2 + c3 + c4 + c5)
+                val (z1, z2, z3, z4, z5) = if (totalHits > 0) {
+                    val m1 = ((c1.toDouble() / totalHits) * durMin).roundToInt()
+                    val m2 = ((c2.toDouble() / totalHits) * durMin).roundToInt()
+                    val m3 = ((c3.toDouble() / totalHits) * durMin).roundToInt()
+                    val m4 = ((c4.toDouble() / totalHits) * durMin).roundToInt()
+                    val m5 = ((c5.toDouble() / totalHits) * durMin).roundToInt()
+                    listOf(m1, m2, m3, m4, m5)
+                } else {
+                    listOf(0, 0, 0, 0, 0)
+                }
+                val load = ((z1 * 0.8 + z2 * 1.6 + z3 * 3.0 + z4 * 4.8 + z5 * 6.8) / 2.5).roundToInt().coerceIn(0, 250)
+                val pkg = rec.metadata.dataOrigin.packageName
+                val srcLabel = when {
+                    pkg == "com.cmdzero.bandit" -> "Bandit"
+                    pkg.contains("fitness", ignoreCase = true) -> "Google Fit"
+                    pkg.contains("shealth", ignoreCase = true) || pkg.contains("samsung", ignoreCase = true) -> "Samsung Health"
+                    pkg.contains("strava", ignoreCase = true) -> "Strava"
+                    pkg.contains("garmin", ignoreCase = true) -> "Garmin"
+                    else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                }
+                val cleanTitle = rec.title?.trim()?.takeIf { it.isNotEmpty() } ?: exerciseTypeLabel(rec.exerciseType)
+
+                ExternalWorkoutSession(
+                    id = rec.metadata.id,
+                    title = cleanTitle,
+                    exerciseType = rec.exerciseType,
+                    sourcePackage = pkg,
+                    sourceLabel = srcLabel,
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    durationMinutes = durMin,
+                    avgHrBpm = if (windowHr.isNotEmpty()) windowHr.average().roundToInt() else null,
+                    maxHrBpm = windowHr.maxOrNull(),
+                    hrSampleCount = windowHr.size,
+                    zone1Min = z1,
+                    zone2Min = z2,
+                    zone3Min = z3,
+                    zone4Min = z4,
+                    zone5Min = z5,
+                    cardioLoad = load
+                )
+            }
+    }
+
+    private fun exerciseTypeLabel(type: Int): String = when (type) {
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING -> "Running"
+        ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "Walking"
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING -> "Cycling"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "Hiking"
+        ExerciseSessionRecord.EXERCISE_TYPE_SOCCER -> "Futsal / Soccer"
+        ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "Strength Training"
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL, ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "Swimming"
+        ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "Yoga"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "HIIT"
+        ExerciseSessionRecord.EXERCISE_TYPE_TENNIS -> "Tennis"
+        ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "Basketball"
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING -> "Rowing"
+        else -> "Workout"
     }
 
     suspend fun syncRingData(

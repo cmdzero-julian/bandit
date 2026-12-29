@@ -24,7 +24,9 @@ data class DailyTrendPoint(
     val calories: Int = 0,
     val deepMinutes: Int = 0,
     val remMinutes: Int = 0,
-    val spo2Pct: Int = 0
+    val spo2Pct: Int = 0,
+    val cardioLoad: Int = 0,
+    val bedtimeMinOfDay: Int = -1
 )
 
 data class ActivitySnapshot(
@@ -69,6 +71,9 @@ data class BanditSettings(
     val lastBpSystolic: Int? = null,
     val lastBpDiastolic: Int? = null,
     val lastBpTimeLabel: String? = null,
+    val lastHrrDropBpm: Int? = null,
+    val lastHrrPeakBpm: Int? = null,
+    val lastHrrTimeLabel: String? = null,
     val cachedBattery: Int? = null,
     val cachedHr: Int? = null,
     val cachedRhr: Int? = null,
@@ -137,6 +142,9 @@ class BanditPreferences(private val context: Context) {
         val LAST_BP_SYS = intPreferencesKey("last_bp_sys")
         val LAST_BP_DIA = intPreferencesKey("last_bp_dia")
         val LAST_BP_TIME = stringPreferencesKey("last_bp_time")
+        val LAST_HRR_DROP = intPreferencesKey("last_hrr_drop")
+        val LAST_HRR_PEAK = intPreferencesKey("last_hrr_peak")
+        val LAST_HRR_TIME = stringPreferencesKey("last_hrr_time")
         val CACHED_BATTERY = intPreferencesKey("cached_battery")
         val CACHED_HR = intPreferencesKey("cached_hr")
         val CACHED_RHR = intPreferencesKey("cached_rhr")
@@ -200,6 +208,9 @@ class BanditPreferences(private val context: Context) {
             lastBpSystolic = p[Keys.LAST_BP_SYS],
             lastBpDiastolic = p[Keys.LAST_BP_DIA],
             lastBpTimeLabel = p[Keys.LAST_BP_TIME],
+            lastHrrDropBpm = p[Keys.LAST_HRR_DROP],
+            lastHrrPeakBpm = p[Keys.LAST_HRR_PEAK],
+            lastHrrTimeLabel = p[Keys.LAST_HRR_TIME],
             cachedBattery = p[Keys.CACHED_BATTERY],
             cachedHr = p[Keys.CACHED_HR],
             cachedRhr = p[Keys.CACHED_RHR],
@@ -410,11 +421,13 @@ class BanditPreferences(private val context: Context) {
                 calories = maxOf(point.calories, prev?.calories ?: 0),
                 deepMinutes = maxOf(point.deepMinutes, prev?.deepMinutes ?: 0),
                 remMinutes = maxOf(point.remMinutes, prev?.remMinutes ?: 0),
-                spo2Pct = if (point.spo2Pct > 0) point.spo2Pct else (prev?.spo2Pct ?: 0)
+                spo2Pct = if (point.spo2Pct > 0) point.spo2Pct else (prev?.spo2Pct ?: 0),
+                cardioLoad = maxOf(point.cardioLoad, prev?.cardioLoad ?: 0),
+                bedtimeMinOfDay = if (point.bedtimeMinOfDay >= 0) point.bedtimeMinOfDay else (prev?.bedtimeMinOfDay ?: -1)
             )
             val trimmed = map.values.sortedBy { it.dateIso }
             p[Keys.DAILY_TRENDS_CSV] = trimmed.joinToString(";") {
-                "${it.dateIso},${it.sleepMinutes},${it.readinessScore},${it.rhrBpm},${it.strainScore},${it.steps},${it.calories},${it.deepMinutes},${it.remMinutes},${it.spo2Pct}"
+                "${it.dateIso},${it.sleepMinutes},${it.readinessScore},${it.rhrBpm},${it.strainScore},${it.steps},${it.calories},${it.deepMinutes},${it.remMinutes},${it.spo2Pct},${it.cardioLoad},${it.bedtimeMinOfDay}"
             }
         }
     }
@@ -465,7 +478,10 @@ class BanditPreferences(private val context: Context) {
 
     suspend fun saveCachedStepBlocks(blocks: List<DecodedPacket.StepBlock>) {
         if (blocks.isEmpty()) return
-        val encoded = blocks.takeLast(288).joinToString(";") { b -> "${b.ringEpochSec}:${b.steps}" }
+        val encoded = blocks.takeLast(288).joinToString(";") { b ->
+            val mins = if (b.minuteSteps.isNotEmpty()) ":" + b.minuteSteps.joinToString(",") else ""
+            "${b.ringEpochSec}:${b.steps}$mins"
+        }
         context.dataStore.edit { it[Keys.CACHED_STEP_BLOCKS_CSV] = encoded }
     }
 
@@ -494,6 +510,14 @@ class BanditPreferences(private val context: Context) {
             it[Keys.LAST_BP_SYS] = systolic
             it[Keys.LAST_BP_DIA] = diastolic
             it[Keys.LAST_BP_TIME] = timeLabel
+        }
+    }
+
+    suspend fun recordHrrResult(dropBpm: Int, peakBpm: Int, timeLabel: String) {
+        context.dataStore.edit {
+            it[Keys.LAST_HRR_DROP] = dropBpm
+            it[Keys.LAST_HRR_PEAK] = peakBpm
+            it[Keys.LAST_HRR_TIME] = timeLabel
         }
     }
 
@@ -527,7 +551,9 @@ class BanditPreferences(private val context: Context) {
                 val deep = parts.getOrNull(7)?.toIntOrNull() ?: 0
                 val rem = parts.getOrNull(8)?.toIntOrNull() ?: 0
                 val spo2 = parts.getOrNull(9)?.toIntOrNull() ?: 0
-                DailyTrendPoint(date, sl, rd, rhr, stn, stp, cal, deep, rem, spo2)
+                val load = parts.getOrNull(10)?.toIntOrNull() ?: 0
+                val bed = parts.getOrNull(11)?.toIntOrNull() ?: -1
+                DailyTrendPoint(date, sl, rd, rhr, stn, stp, cal, deep, rem, spo2, load, bed)
             }.sortedBy { it.dateIso }
         }
 
@@ -564,10 +590,14 @@ class BanditPreferences(private val context: Context) {
             if (csv.isBlank()) return emptyList()
             return csv.split(";").mapNotNull { entry ->
                 val parts = entry.split(":")
-                if (parts.size != 2) return@mapNotNull null
+                if (parts.size < 2) return@mapNotNull null
                 val ts = parts[0].toLongOrNull() ?: return@mapNotNull null
                 val steps = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null
-                DecodedPacket.StepBlock(ts, steps)
+                val mins = parts.getOrNull(2)
+                    ?.split(",")
+                    ?.mapNotNull { it.toIntOrNull() }
+                    ?: emptyList()
+                DecodedPacket.StepBlock(ts, steps, mins)
             }.sortedBy { it.ringEpochSec }
         }
 

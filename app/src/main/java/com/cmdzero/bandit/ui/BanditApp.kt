@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -83,7 +84,10 @@ import com.cmdzero.bandit.ble.SleepStageSample
 import com.cmdzero.bandit.data.BanditPreferences
 import com.cmdzero.bandit.data.BanditSettings
 import com.cmdzero.bandit.data.DailyTrendPoint
+import com.cmdzero.bandit.health.BanditHealthAnalytics
 import com.cmdzero.bandit.health.CalorieCalculator
+import com.cmdzero.bandit.health.ExternalWorkoutSession
+import com.cmdzero.bandit.health.FullHealthAnalytics
 import com.cmdzero.bandit.ui.theme.GeistMono
 import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
@@ -92,7 +96,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
-private enum class BanditTab { TODAY, SYNC, RING }
+private enum class BanditTab { TODAY, FITNESS, SYNC, RING }
 
 @Composable
 fun BanditApp(
@@ -116,6 +120,10 @@ fun BanditApp(
     val isSyncing by viewModel.isSyncing.collectAsState()
     val isPullingRing by viewModel.isPullingRing.collectAsState()
     val isEstimatingBp by viewModel.isEstimatingBp.collectAsState()
+    val isMeasuringHrr by viewModel.isMeasuringHrr.collectAsState()
+    val hcReadWorkoutsGranted by viewModel.hcReadWorkoutsGranted.collectAsState()
+    val importedWorkouts by viewModel.importedWorkouts.collectAsState()
+    val isLoadingWorkouts by viewModel.isLoadingWorkouts.collectAsState()
     val themeOverride by viewModel.themeModeOverride.collectAsState()
     val themeMode = themeOverride ?: settings.themeMode
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
@@ -252,6 +260,8 @@ fun BanditApp(
                                 hcGranted = hcGranted,
                                 isSyncing = isSyncing,
                                 isEstimatingBp = isEstimatingBp,
+                                isMeasuringHrr = isMeasuringHrr,
+                                onMeasureHrr = { viewModel.runHrrCooldownCheck() },
                                 lastSyncTime = lastSyncTime,
                                 onSyncNow = {
                                     if (!hcGranted) onRequestHealthPermissions()
@@ -273,20 +283,36 @@ fun BanditApp(
                                     } else if (live.measuringSpo2) viewModel.bleManager.stopSpo2Measurement()
                                     else viewModel.bleManager.startSpo2Measurement()
                                 },
+                                onEstimateBp = { viewModel.runEstimatedBpCheck() },
+                                onOpenFitness = { currentTab = BanditTab.FITNESS },
+                                isPullingRing = isPullingRing,
+                                onPullRing = { viewModel.pullFromRingOnly() }
+                            )
+
+                            BanditTab.FITNESS -> FitnessScreen(
+                                isFoldWide = isFoldWide,
+                                live = live,
+                                settings = settings,
+                                recovery = viewModel.computeRecovery(live, settings),
+                                isSyncing = isSyncing,
+                                isMeasuringHrr = isMeasuringHrr,
+                                hcReadWorkoutsGranted = hcReadWorkoutsGranted,
+                                isLoadingWorkouts = isLoadingWorkouts,
+                                importedWorkouts = importedWorkouts,
+                                onMeasureHrr = { viewModel.runHrrCooldownCheck() },
+                                onGrantHealthPermissions = onRequestHealthPermissions,
+                                onRefreshWorkouts = { viewModel.refreshImportedWorkouts(showFeedback = true) },
                                 onStartWorkout = { sport -> viewModel.startSportSession(sport) },
                                 onFinishWorkout = {
                                     if (!hcGranted) onRequestHealthPermissions()
                                     else viewModel.finishSportSession()
                                 },
-                                onEstimateBp = { viewModel.runEstimatedBpCheck() },
                                 onCancelWorkout = { viewModel.cancelSportSession() },
                                 onLogPastWorkout = { sport, startAgo, dur ->
                                     if (!hcGranted) onRequestHealthPermissions()
                                     else viewModel.logPastSportSession(sport, startAgo, dur)
                                 },
-                                previewPastWindow = { startAgo, dur -> viewModel.estimatePastWindowDelta(startAgo, dur) },
-                                isPullingRing = isPullingRing,
-                                onPullRing = { viewModel.pullFromRingOnly() }
+                                previewPastWindow = { startAgo, dur -> viewModel.estimatePastWindowDelta(startAgo, dur) }
                             )
 
                             BanditTab.SYNC -> GoogleSyncScreen(
@@ -404,6 +430,16 @@ fun BanditApp(
                         modifier = Modifier.weight(1f)
                     )
                     DockItem(
+                        label = "Fitness",
+                        icon = Icons.Rounded.DirectionsRun,
+                        selected = currentTab == BanditTab.FITNESS,
+                        onClick = {
+                            currentTab = BanditTab.FITNESS
+                            viewModel.refreshImportedWorkouts()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DockItem(
                         label = "Sync",
                         icon = Icons.Rounded.Sync,
                         selected = currentTab == BanditTab.SYNC,
@@ -507,16 +543,14 @@ private fun TodayScreen(
     hcGranted: Boolean,
     isSyncing: Boolean,
     isEstimatingBp: Boolean,
+    isMeasuringHrr: Boolean,
+    onMeasureHrr: () -> Unit,
     lastSyncTime: String,
     onSyncNow: () -> Unit,
     onMeasureHr: () -> Unit,
     onMeasureSpo2: () -> Unit,
-    onStartWorkout: (SportOption) -> Unit,
-    onFinishWorkout: () -> Unit,
     onEstimateBp: () -> Unit,
-    onCancelWorkout: () -> Unit,
-    onLogPastWorkout: (SportOption, Int, Int) -> Unit,
-    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>,
+    onOpenFitness: () -> Unit,
     isPullingRing: Boolean,
     onPullRing: () -> Unit
 ) {
@@ -592,6 +626,15 @@ private fun TodayScreen(
         )
     }
 
+    val fullAnalytics = remember(live, settings, effectiveRecovery, savedTrends) {
+        BanditHealthAnalytics.compute(
+            live = live,
+            settings = settings,
+            recovery = effectiveRecovery,
+            trends = savedTrends
+        )
+    }
+
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BevelHeroTrioCard(
@@ -603,9 +646,17 @@ private fun TodayScreen(
                 onOpenRecovery = { activePopout = TodayPopout.HEART_RATE },
                 onOpenSleep = { activePopout = TodayPopout.SLEEP }
             )
+            BevelZoneCardioHeroCard(
+                analytics = fullAnalytics,
+                settings = settings,
+                isMeasuringHrr = isMeasuringHrr,
+                onMeasureHrr = onMeasureHrr,
+                onOpenHr = onOpenFitness
+            )
             BevelVitalsAndEnergySection(
                 live = live,
                 recovery = effectiveRecovery,
+                analytics = fullAnalytics,
                 lastSyncTime = lastSyncTime,
                 onOpenHr = { activePopout = TodayPopout.HEART_RATE }
             )
@@ -623,20 +674,11 @@ private fun TodayScreen(
                 ).count { it },
                 onSyncNow = onSyncNow
             )
-            SportSessionCard(
-                live = live,
-                settings = settings,
-                isSyncing = isSyncing,
-                onStartWorkout = onStartWorkout,
-                onFinishWorkout = onFinishWorkout,
-                onCancelWorkout = onCancelWorkout,
-                onLogPastWorkout = onLogPastWorkout,
-                previewPastWindow = previewPastWindow
-            )
         }
     }
     val right: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            BevelBaselineStatusBanner(baseline = fullAnalytics.baseline)
             HealthMonitorGrid(
                 live = live,
                 settings = settings,
@@ -656,11 +698,6 @@ private fun TodayScreen(
                 trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
                 live = live,
                 recovery = recovery
-            )
-            HrZonesAndSleepDebtCard(
-                live = live,
-                settings = settings,
-                trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
             )
         }
     }
@@ -701,6 +738,7 @@ private fun TodayScreen(
             selectedPoint = selectedPoint,
             isToday = isToday,
             sleepGoalMinutes = settings.sleepGoalMinutes,
+            sleepDepth = fullAnalytics.sleepDepth,
             onDismiss = { activePopout = TodayPopout.NONE }
         )
         TodayPopout.HEART_RATE -> HeartRateDetailPopout(
@@ -715,6 +753,7 @@ private fun TodayScreen(
             settings = settings,
             selectedPoint = selectedPoint,
             isToday = isToday,
+            cadence = fullAnalytics.cadence,
             onDismiss = { activePopout = TodayPopout.NONE }
         )
         TodayPopout.NONE -> Unit
@@ -1697,6 +1736,298 @@ private fun PillActionButton(text: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Text(text, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = c.textPrimary)
+    }
+}
+
+@Composable
+private fun FitnessScreen(
+    isFoldWide: Boolean,
+    live: RingLiveData,
+    settings: BanditSettings,
+    recovery: RecoveryBreakdown,
+    isSyncing: Boolean,
+    isMeasuringHrr: Boolean,
+    hcReadWorkoutsGranted: Boolean,
+    isLoadingWorkouts: Boolean,
+    importedWorkouts: List<ExternalWorkoutSession>,
+    onMeasureHrr: () -> Unit,
+    onGrantHealthPermissions: () -> Unit,
+    onRefreshWorkouts: () -> Unit,
+    onStartWorkout: (SportOption) -> Unit,
+    onFinishWorkout: () -> Unit,
+    onCancelWorkout: () -> Unit,
+    onLogPastWorkout: (SportOption, Int, Int) -> Unit,
+    previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
+) {
+    val savedTrends = remember(settings.dailyTrendsCsv) {
+        BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
+    }
+    val analytics = remember(live, settings, recovery, savedTrends) {
+        BanditHealthAnalytics.compute(
+            live = live,
+            settings = settings,
+            recovery = recovery,
+            trends = savedTrends
+        )
+    }
+
+    val left: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            BevelZoneCardioHeroCard(
+                analytics = analytics,
+                settings = settings,
+                isMeasuringHrr = isMeasuringHrr,
+                onMeasureHrr = onMeasureHrr,
+                onOpenHr = {}
+            )
+            SportSessionCard(
+                live = live,
+                settings = settings,
+                isSyncing = isSyncing,
+                onStartWorkout = onStartWorkout,
+                onFinishWorkout = onFinishWorkout,
+                onCancelWorkout = onCancelWorkout,
+                onLogPastWorkout = onLogPastWorkout,
+                previewPastWindow = previewPastWindow
+            )
+        }
+    }
+
+    val right: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SyncedWorkoutsCard(
+                hcReadGranted = hcReadWorkoutsGranted,
+                isLoading = isLoadingWorkouts,
+                workouts = importedWorkouts,
+                onGrantPermissions = onGrantHealthPermissions,
+                onRefresh = onRefreshWorkouts
+            )
+            HrZonesAndSleepDebtCard(
+                live = live,
+                settings = settings,
+                trends = savedTrends
+            )
+        }
+    }
+
+    if (isFoldWide) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+            Box(Modifier.weight(1f)) { left() }
+            Box(Modifier.weight(1f)) { right() }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            left()
+            right()
+        }
+    }
+}
+
+@Composable
+private fun SyncedWorkoutsCard(
+    hcReadGranted: Boolean,
+    isLoading: Boolean,
+    workouts: List<ExternalWorkoutSession>,
+    onGrantPermissions: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val c = LocalBanditColors.current
+    val zone = remember { java.time.ZoneId.systemDefault() }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM · HH:mm") }
+    val z1Col = Color(0xFF38BDF8)
+    val z2Col = Color(0xFF22C55E)
+    val z3Col = Color(0xFFF59E0B)
+    val z45Col = Color(0xFFEF4444)
+
+    BevelCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Synced Workouts",
+                        fontFamily = GeistSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = "Google Fit & Bandit · Read-only (no duplicates)",
+                        fontFamily = GeistSans,
+                        fontSize = 11.sp,
+                        color = c.textTertiary
+                    )
+                }
+                if (hcReadGranted) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(c.bgPill)
+                            .clickable(enabled = !isLoading, onClick = onRefresh)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (isLoading) "Loading…" else "Refresh",
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            color = c.textPrimary
+                        )
+                    }
+                }
+            }
+
+            if (!hcReadGranted) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgCanvas)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Track a workout in Google Fit and view its Zone 1, 2 & 3 heart rate breakdown here automatically—Bandit only reads external workouts and never writes duplicates back.",
+                        fontFamily = GeistSans,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = c.textSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.textPrimary)
+                            .clickable(onClick = onGrantPermissions)
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Allow Read Workouts from Health Connect",
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = c.bgCanvas
+                        )
+                    }
+                }
+            } else if (workouts.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgCanvas)
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = "No workouts in the last 14 days yet. Start one in Google Fit (or Bandit) and sync your ring—Zone 1, 2 & 3 splits will appear here automatically.",
+                        fontFamily = GeistSans,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = c.textSecondary
+                    )
+                }
+            } else {
+                workouts.take(10).forEachIndexed { idx, w ->
+                    if (idx > 0) HorizontalDivider(color = c.borderSubtle)
+                    val whenStr = w.startTime.atZone(zone).format(dateFmt)
+                    val z45 = w.zone4Min + w.zone5Min
+                    val zSum = (w.zone1Min + w.zone2Min + w.zone3Min + z45).coerceAtLeast(1)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = w.title,
+                                        fontFamily = GeistSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = c.textPrimary
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (w.isFromBandit) c.accentVitals.copy(alpha = 0.16f) else c.accentGoogle.copy(alpha = 0.16f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = w.sourceLabel,
+                                            fontFamily = GeistSans,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 9.5.sp,
+                                            color = if (w.isFromBandit) c.accentVitals else c.accentGoogle
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "$whenStr · ${w.durationMinutes}m",
+                                    fontFamily = GeistSans,
+                                    fontSize = 11.sp,
+                                    color = c.textTertiary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = w.avgHrBpm?.let { "$it bpm" } ?: "No HR",
+                                    fontFamily = GeistMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = c.textPrimary
+                                )
+                                Text(
+                                    text = if (w.cardioLoad > 0) "Load ${w.cardioLoad}" else "Sync ring HR",
+                                    fontFamily = GeistMono,
+                                    fontSize = 10.sp,
+                                    color = c.textTertiary
+                                )
+                            }
+                        }
+
+                        if (w.hrSampleCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                                    .background(c.bgPill),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (w.zone1Min > 0) Box(Modifier.weight(w.zone1Min.toFloat() / zSum).fillMaxSize().background(z1Col))
+                                if (w.zone2Min > 0) Box(Modifier.weight(w.zone2Min.toFloat() / zSum).fillMaxSize().background(z2Col))
+                                if (w.zone3Min > 0) Box(Modifier.weight(w.zone3Min.toFloat() / zSum).fillMaxSize().background(z3Col))
+                                if (z45 > 0) Box(Modifier.weight(z45.toFloat() / zSum).fillMaxSize().background(z45Col))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Z1 ${w.zone1Min}m", fontFamily = GeistMono, fontSize = 10.5.sp, color = z1Col)
+                                Text("Z2 ${w.zone2Min}m", fontFamily = GeistMono, fontSize = 10.5.sp, color = z2Col)
+                                Text("Z3 ${w.zone3Min}m", fontFamily = GeistMono, fontSize = 10.5.sp, color = z3Col)
+                                if (z45 > 0) {
+                                    Text("Z4–5 ${z45}m", fontFamily = GeistMono, fontSize = 10.5.sp, color = z45Col)
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Waiting for ring HR samples in this window",
+                                fontFamily = GeistSans,
+                                fontSize = 10.5.sp,
+                                color = c.textTertiary
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

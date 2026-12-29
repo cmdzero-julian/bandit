@@ -165,9 +165,10 @@ object JRingProtocol {
             0x10 -> {
                 if (bytes.size >= 20 && buf != null) {
                     val ringTs = buf.getInt(1).toLong() and 0xFFFFFFFFL
-                    val stepSum = (5 until 20).sumOf { bytes[it].toInt() and 0xFF }
+                    val minuteSteps = (5 until 20).map { bytes[it].toInt() and 0xFF }
+                    val stepSum = minuteSteps.sum()
                     if (ringTs > 1_577_836_800L && stepSum in 0..3000) {
-                        DecodedPacket.StepBlock(ringTs, stepSum)
+                        DecodedPacket.StepBlock(ringTs, stepSum, minuteSteps)
                     } else {
                         DecodedPacket.Ack("Activity history 0x10 ($stepSum steps)")
                     }
@@ -238,7 +239,7 @@ sealed interface DecodedPacket {
     data class Spo2Result(val percent: Int) : DecodedPacket
     data object Spo2Complete : DecodedPacket
     data class SleepBlock(val ringEpochSec: Long, val samples: List<SleepStageSample>) : DecodedPacket
-    data class StepBlock(val ringEpochSec: Long, val steps: Int) : DecodedPacket
+    data class StepBlock(val ringEpochSec: Long, val steps: Int, val minuteSteps: List<Int> = emptyList()) : DecodedPacket
     data object SelfieTrigger : DecodedPacket
     data class Ack(val note: String) : DecodedPacket
     data class Unknown(val note: String) : DecodedPacket
