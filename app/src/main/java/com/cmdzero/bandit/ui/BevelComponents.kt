@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -475,12 +477,13 @@ fun BevelZoneCardioHeroCard(
 
             // Terminal 2-tile footer: 1-min HRR & Est. VO2 Max
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.bgCanvas)
                         .border(0.75.dp, c.borderSubtle, RoundedCornerShape(12.dp))
@@ -517,6 +520,7 @@ fun BevelZoneCardioHeroCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.bgCanvas)
                         .border(0.75.dp, c.borderSubtle, RoundedCornerShape(12.dp))

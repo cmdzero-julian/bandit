@@ -397,9 +397,26 @@ class BanditBleManager(private val context: Context) {
 
     private fun handleCharacteristicRead(char: BluetoothGattCharacteristic, value: ByteArray) {
         if (char.uuid == JRingProtocol.BATTERY_LEVEL_CHAR_UUID && value.isNotEmpty()) {
-            val pct = value[0].toInt() and 0xFF
-            _liveData.update { it.copy(batteryPercent = pct) }
-            addLog("RX", JRingProtocol.toHex(value), "Battery Service $pct%")
+            val raw = value[0].toInt() and 0xFF
+            if (raw > 100) {
+                addLog("RX", JRingProtocol.toHex(value), "Battery Service invalid ($raw%) ignored")
+                return
+            }
+            val prev = _liveData.value.batteryPercent
+            // A ring actively connected & answering BLE cannot physically be dead (0%).
+            // Sudden drop from >15% straight to 0% is a transient LED/ADC voltage sag; ignore it.
+            // If genuinely drained low (prev <= 15% or unknown), clamp to 1% while still alive.
+            val sanitized = when {
+                raw in 1..100 -> raw
+                prev != null && prev > 15 -> {
+                    addLog("RX", JRingProtocol.toHex(value), "Battery Service 0% (transient sag; keeping $prev%)")
+                    return
+                }
+                else -> 1
+            }
+            _liveData.update { it.copy(batteryPercent = sanitized) }
+            val note = if (raw == 0) "Battery Service 0% (ring still on → 1%)" else "Battery Service $sanitized%"
+            addLog("RX", JRingProtocol.toHex(value), note)
         }
     }
 
@@ -450,7 +467,7 @@ class BanditBleManager(private val context: Context) {
             cur.copy(
                 connectedName = cur.connectedName ?: name,
                 connectedAddress = cur.connectedAddress ?: address,
-                batteryPercent = cur.batteryPercent ?: battery,
+                batteryPercent = cur.batteryPercent ?: battery?.takeIf { it in 1..100 },
                 heartRateBpm = cur.heartRateBpm ?: hr,
                 restingHeartRateBpm = cur.restingHeartRateBpm ?: rhr,
                 spo2Percent = cur.spo2Percent ?: spo2,
@@ -672,8 +689,12 @@ class BanditBleManager(private val context: Context) {
         val decoded = JRingProtocol.decode(value)
         val note = when (decoded) {
             is DecodedPacket.Battery -> {
-                _liveData.update { it.copy(batteryPercent = decoded.percent) }
-                "Battery ${decoded.percent}%"
+                if (decoded.percent in 1..100) {
+                    _liveData.update { it.copy(batteryPercent = decoded.percent) }
+                    "Battery ${decoded.percent}%"
+                } else {
+                    "Battery invalid (${decoded.percent}%) ignored"
+                }
             }
             is DecodedPacket.Activity -> {
                 _liveData.update {

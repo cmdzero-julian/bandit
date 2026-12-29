@@ -124,7 +124,8 @@ object JRingProtocol {
         return when (cmd) {
             0x0b -> {
                 val pct = (bytes.getOrNull(1)?.toInt() ?: 0) and 0xFF
-                DecodedPacket.Battery(pct)
+                if (pct in 1..100) DecodedPacket.Battery(pct)
+                else DecodedPacket.Unknown("0x0b status (${toHex(bytes.take(4).toByteArray())})")
             }
             0x03 -> {
                 if (buf == null) return DecodedPacket.Unknown("Short 0x03 packet")

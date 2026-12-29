@@ -1,5 +1,7 @@
 package com.cmdzero.bandit.ui
 
+import android.app.TimePickerDialog
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
@@ -17,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -77,6 +81,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
@@ -101,6 +106,7 @@ import com.cmdzero.bandit.ui.theme.GeistSans
 import com.cmdzero.bandit.ui.theme.LocalBanditColors
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
@@ -736,7 +742,8 @@ private fun TodayScreen(
                 isToday = isToday,
                 onOpenSleepPopout = { activePopout = TodayPopout.SLEEP },
                 onOpenHrPopout = { activePopout = TodayPopout.HEART_RATE },
-                onOpenActivityPopout = { activePopout = TodayPopout.ACTIVITY }
+                onOpenActivityPopout = { activePopout = TodayPopout.ACTIVITY },
+                onOpenSpo2Popout = { activePopout = TodayPopout.SPO2 }
             )
             SevenDayTrendsCard(
                 trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
@@ -798,6 +805,12 @@ private fun TodayScreen(
             selectedPoint = selectedPoint,
             isToday = isToday,
             cadence = fullAnalytics.cadence,
+            onDismiss = { activePopout = TodayPopout.NONE }
+        )
+        TodayPopout.SPO2 -> Spo2DetailPopout(
+            live = live,
+            settings = settings,
+            onMeasureSpo2 = onMeasureSpo2,
             onDismiss = { activePopout = TodayPopout.NONE }
         )
         TodayPopout.NONE -> Unit
@@ -1055,10 +1068,18 @@ private fun SportSessionCard(
     previewPastWindow: (Int, Int) -> Triple<Int, Int, Int>
 ) {
     val c = LocalBanditColors.current
+    val context = LocalContext.current
     var selectedSport by remember { mutableStateOf(SportOption.FUTSAL) }
+    var showSportPicker by remember { mutableStateOf(false) }
     var logPastMode by remember { mutableStateOf(false) }
-    var startAgoMin by remember { mutableStateOf(60) }
-    var durationMin by remember { mutableStateOf(60) }
+
+    val nowTime = LocalTime.now()
+    val nowTotalMin = (nowTime.hour * 60 + nowTime.minute).coerceAtLeast(15)
+    val defaultEndMin = (nowTotalMin / 5) * 5
+    val defaultStartMin = (defaultEndMin - 60).coerceAtLeast(0)
+    var pastStartMinOfDay by remember { mutableStateOf(defaultStartMin) }
+    var pastEndMinOfDay by remember { mutableStateOf(defaultEndMin.coerceAtLeast(defaultStartMin + 5)) }
+
     val activeSportName = settings.activeWorkoutSport
     val isActive = activeSportName != null
 
@@ -1115,39 +1136,61 @@ private fun SportSessionCard(
             }
 
             if (!isActive) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SportOption.entries.chunked(3).forEach { rowOpts ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            rowOpts.forEach { opt ->
-                                val active = selectedSport == opt
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (active) c.bgPill else c.bgCanvas)
-                                        .clickable { selectedSport = opt }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(opt.label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = if (active) c.textPrimary else c.textSecondary)
-                                }
-                            }
-                            repeat(3 - rowOpts.size) { Spacer(Modifier.weight(1f)) }
-                        }
+                // Compact Sport Selector Dropdown Row -> opens opaque terminal picker popout
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(14.dp))
+                        .clickable { showSportPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "WORKOUT TYPE",
+                            fontFamily = GeistMono,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 0.6.sp,
+                            color = c.textTertiary
+                        )
+                        Text(
+                            text = selectedSport.label,
+                            fontFamily = GeistSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = c.textPrimary
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "CHANGE",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            color = c.accentGoogle
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Select workout",
+                            tint = c.accentGoogle,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.bgPill)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf(false to "Start Now", true to "Log Past (4h)").forEach { (isPast, label) ->
+                    listOf(false to "START NOW", true to "LOG PAST").forEach { (isPast, label) ->
                         val active = logPastMode == isPast
                         Box(
                             modifier = Modifier
@@ -1155,10 +1198,17 @@ private fun SportSessionCard(
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(if (active) c.bgCard else Color.Transparent)
                                 .clickable { logPastMode = isPast }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(label, fontFamily = GeistSans, fontWeight = FontWeight.Medium, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                            Text(
+                                text = label,
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.4.sp,
+                                color = if (active) c.textPrimary else c.textSecondary
+                            )
                         }
                     }
                 }
@@ -1170,79 +1220,188 @@ private fun SportSessionCard(
                             .clip(RoundedCornerShape(14.dp))
                             .background(c.textPrimary)
                             .clickable { onStartWorkout(selectedSport) }
-                            .padding(vertical = 11.dp),
+                            .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Start ${selectedSport.label} Session", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.bgCanvas)
+                        Text(
+                            text = "START ${selectedSport.label.uppercase()} SESSION",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            letterSpacing = 0.5.sp,
+                            color = c.bgCanvas
+                        )
                     }
                 } else {
-                    val (estSteps, estDist, estCals) = previewPastWindow(startAgoMin, durationMin)
+                    val safeEnd = pastEndMinOfDay.coerceIn(5, nowTotalMin)
+                    val safeStart = pastStartMinOfDay.coerceIn(0, (safeEnd - 5).coerceAtLeast(0))
+                    val computedDuration = (safeEnd - safeStart).coerceAtLeast(5)
+                    val computedStartAgo = (nowTotalMin - safeStart).coerceAtLeast(5)
+                    val startStr = "%02d:%02d".format(safeStart / 60, safeStart % 60)
+                    val endStr = "%02d:%02d".format(safeEnd / 60, safeEnd % 60)
+
+                    val (estSteps, estDist, estCals) = previewPastWindow(computedStartAgo, computedDuration)
                     val estDistStr = if (settings.metricUnits) String.format("%.2f km", estDist / 1000f) else String.format("%.2f mi", (estDist / 1000f) * 0.621371f)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Started ago", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(30 to "30m", 60 to "1h", 120 to "2h", 180 to "3h", 240 to "4h").forEach { (mins, lbl) ->
-                                val active = startAgoMin == mins
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Start & End Wall-Clock Time Pickers (equal height side-by-side)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Start Time Tile
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("START TIME", fontFamily = GeistMono, fontSize = 9.5.sp, letterSpacing = 0.5.sp, color = c.textTertiary)
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (active) c.bgPill else c.bgCanvas)
+                                        .background(c.bgCard)
+                                        .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
                                         .clickable {
-                                            startAgoMin = mins
-                                            if (durationMin > mins) durationMin = mins
+                                            TimePickerDialog(
+                                                context,
+                                                { _, h, m ->
+                                                    val picked = (h * 60 + m).coerceIn(0, (nowTotalMin - 5).coerceAtLeast(0))
+                                                    pastStartMinOfDay = picked
+                                                    if (pastEndMinOfDay <= picked + 5) {
+                                                        pastEndMinOfDay = (picked + 30).coerceAtMost(nowTotalMin)
+                                                    }
+                                                },
+                                                safeStart / 60,
+                                                safeStart % 60,
+                                                true
+                                            ).show()
                                         }
-                                        .padding(vertical = 6.dp),
+                                        .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, fontFamily = GeistMono, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                                    Text(startStr, fontFamily = GeistMono, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = c.textPrimary)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.bgCard)
+                                            .clickable { pastStartMinOfDay = (safeStart - 15).coerceAtLeast(0) }
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("−15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary) }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.bgCard)
+                                            .clickable { pastStartMinOfDay = (safeStart + 15).coerceAtMost((safeEnd - 5).coerceAtLeast(0)) }
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("+15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary) }
                                 }
                             }
-                        }
-                        Text("Duration", fontFamily = GeistSans, fontSize = 11.sp, color = c.textSecondary)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(30 to "30m", 45 to "45m", 60 to "1h", 90 to "1.5h").forEach { (mins, lbl) ->
-                                val active = durationMin == mins
+
+                            // End Time Tile
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("END TIME", fontFamily = GeistMono, fontSize = 9.5.sp, letterSpacing = 0.5.sp, color = c.textTertiary)
+                                    Text("${computedDuration}m", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 9.5.sp, color = c.accentGoogle)
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (active) c.bgPill else c.bgCanvas)
-                                        .clickable { durationMin = mins.coerceAtMost(startAgoMin) }
-                                        .padding(vertical = 6.dp),
+                                        .background(c.bgCard)
+                                        .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            TimePickerDialog(
+                                                context,
+                                                { _, h, m ->
+                                                    val picked = (h * 60 + m).coerceIn(5, nowTotalMin)
+                                                    pastEndMinOfDay = picked
+                                                    if (pastStartMinOfDay >= picked - 5) {
+                                                        pastStartMinOfDay = (picked - 30).coerceAtLeast(0)
+                                                    }
+                                                },
+                                                safeEnd / 60,
+                                                safeEnd % 60,
+                                                true
+                                            ).show()
+                                        }
+                                        .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, fontFamily = GeistMono, fontSize = 11.sp, color = if (active) c.textPrimary else c.textSecondary)
+                                    Text(endStr, fontFamily = GeistMono, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = c.textPrimary)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.bgCard)
+                                            .clickable { pastEndMinOfDay = (safeEnd - 15).coerceAtLeast(safeStart + 5) }
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("−15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary) }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.bgCard)
+                                            .clickable { pastEndMinOfDay = (safeEnd + 15).coerceAtMost(nowTotalMin) }
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("+15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary) }
                                 }
                             }
                         }
+
                         Text(
                             text = buildString {
                                 val bits = mutableListOf<String>()
                                 if (selectedSport.trackSteps) bits += "+$estSteps steps"
                                 if (selectedSport.trackDistance) bits += estDistStr
                                 bits += "$estCals kcal"
-                                append("Buffered delta: ")
+                                append("$startStr–$endStr (${computedDuration}m) // ")
                                 append(bits.joinToString(" · "))
                             },
                             fontFamily = GeistMono,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             color = c.accentVitals
                         )
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.textPrimary)
-                                .clickable(enabled = !isSyncing) { onLogPastWorkout(selectedSport, startAgoMin, durationMin) }
-                                .padding(vertical = 11.dp),
+                                .clickable(enabled = !isSyncing) { onLogPastWorkout(selectedSport, computedStartAgo, computedDuration) }
+                                .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (isSyncing) "Syncing…" else "Log Past ${selectedSport.label} to Fit",
-                                fontFamily = GeistSans,
+                                text = if (isSyncing) "SYNCING…" else "LOG ${selectedSport.label.uppercase()} ($startStr–$endStr)",
+                                fontFamily = GeistMono,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
+                                letterSpacing = 0.5.sp,
                                 color = c.bgCanvas
                             )
                         }
@@ -1281,6 +1440,66 @@ private fun SportSessionCard(
             }
         }
     }
+
+    if (showSportPicker) {
+        BanditBottomSheetPopout(
+            title = "Select Workout",
+            subtitle = "Choose the sport type to track or log to Google Fit",
+            heroTint = c.accentActivity,
+            onDismiss = { showSportPicker = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SportOption.entries.forEach { opt ->
+                    val active = selectedSport == opt
+                    val tracks = when {
+                        opt.trackDistance && opt.trackSteps -> "Time · HR · Steps · Distance · kcal"
+                        opt.trackDistance -> "Time · HR · Distance · kcal"
+                        else -> "Time · HR · kcal"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) c.bgCard else c.bgPill)
+                            .border(1.dp, if (active) c.accentActivity else c.borderSubtle, RoundedCornerShape(14.dp))
+                            .clickable {
+                                selectedSport = opt
+                                showSportPicker = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = opt.label,
+                                fontFamily = GeistSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = c.textPrimary
+                            )
+                            Text(
+                                text = tracks,
+                                fontFamily = GeistMono,
+                                fontSize = 10.sp,
+                                color = c.textTertiary
+                            )
+                        }
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.accentActivity.copy(alpha = 0.18f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text("ACTIVE", fontFamily = GeistMono, fontWeight = FontWeight.SemiBold, fontSize = 9.5.sp, color = c.accentActivity)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1297,7 +1516,8 @@ private fun HealthMonitorGrid(
     isToday: Boolean,
     onOpenSleepPopout: () -> Unit,
     onOpenHrPopout: () -> Unit,
-    onOpenActivityPopout: () -> Unit
+    onOpenActivityPopout: () -> Unit,
+    onOpenSpo2Popout: () -> Unit
 ) {
     val c = LocalBanditColors.current
     val deepMin = if (isToday) live.sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
@@ -1335,32 +1555,44 @@ private fun HealthMonitorGrid(
             Text("Live Sensors", fontFamily = GeistSans, fontSize = 11.sp, color = c.textTertiary)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             // Heart Rate Tile (tap for popout)
-            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenHrPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Heart Rate", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentVitals))
-                    }
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            BevelCard(
+                modifier = Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpenHrPopout),
+                contentPadding = PaddingValues(15.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Heart Rate", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentVitals))
+                        }
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = if (live.measuringHr) "···" else (live.heartRateBpm?.toString() ?: "—"),
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 24.sp,
+                                color = c.textPrimary
+                            )
+                            Text("bpm", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
+                        }
+                        Sparkline(values = live.hrHistory.ifEmpty { listOf(62, 62) }, color = c.accentVitals)
                         Text(
-                            text = if (live.measuringHr) "···" else (live.heartRateBpm?.toString() ?: "—"),
-                            fontFamily = GeistMono,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 24.sp,
-                            color = c.textPrimary
+                            text = if (live.measuringHr) "Hold still · scanning (~30s)…" else "Auto 10m · Live ~30s",
+                            fontFamily = GeistSans,
+                            fontSize = 10.sp,
+                            color = c.textTertiary,
+                            maxLines = 1
                         )
-                        Text("bpm", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
                     }
-                    Sparkline(values = live.hrHistory.ifEmpty { listOf(62, 62) }, color = c.accentVitals)
-                    Text(
-                        text = if (live.measuringHr) "Hold still · scanning (~30s)…" else "Auto 10m · Live ~30s",
-                        fontFamily = GeistSans,
-                        fontSize = 10.sp,
-                        color = c.textTertiary,
-                        maxLines = 1
-                    )
+                    Spacer(Modifier.height(8.dp))
                     PillActionButton(
                         text = if (live.measuringHr) "Stop (~30s)" else "Measure (~30s)",
                         onClick = onMeasureHr
@@ -1368,31 +1600,41 @@ private fun HealthMonitorGrid(
                 }
             }
 
-            // SpO2 Tile
-            BevelCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Blood Oxygen", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentGoogle))
-                    }
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // SpO2 Tile (tap for popout)
+            BevelCard(
+                modifier = Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpenSpo2Popout),
+                contentPadding = PaddingValues(15.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Blood Oxygen", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentGoogle))
+                        }
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = if (live.measuringSpo2) "···" else (live.spo2Percent?.toString() ?: "—"),
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 24.sp,
+                                color = c.textPrimary
+                            )
+                            Text("%", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
+                        }
+                        val spo2BarProg = live.spo2Percent?.let { ((it - 80f) / 20f).coerceIn(0.05f, 1f) } ?: 0f
+                        DotMatrixBar(progress = spo2BarProg, color = c.accentGoogle, columns = 14, rows = 1, height = 8.dp)
                         Text(
-                            text = if (live.measuringSpo2) "···" else (live.spo2Percent?.toString() ?: "—"),
-                            fontFamily = GeistMono,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 24.sp,
-                            color = c.textPrimary
+                            text = if (live.measuringSpo2) "Rest flat · scanning (~40s)…" else if (settings.autoSpo2Enabled) "Auto still · Live ~40s" else "Manual ~40s · rest flat",
+                            fontFamily = GeistSans,
+                            fontSize = 10.sp,
+                            color = c.textTertiary,
+                            maxLines = 1
                         )
-                        Text("%", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
                     }
-                    Text(
-                        text = if (live.measuringSpo2) "Rest finger flat · scanning (~40s)…" else if (settings.autoSpo2Enabled) "Auto while still · Manual ~40s" else "On-demand optical · ~40s · rest flat",
-                        fontFamily = GeistSans,
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp,
-                        color = c.textSecondary,
-                        modifier = Modifier.height(38.dp)
-                    )
+                    Spacer(Modifier.height(8.dp))
                     PillActionButton(
                         text = if (live.measuringSpo2) "Stop (~40s)" else "Check (~40s)",
                         onClick = onMeasureSpo2
@@ -1401,10 +1643,16 @@ private fun HealthMonitorGrid(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             // Sleep Tile (tap for popout)
-            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenSleepPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            BevelCard(
+                modifier = Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpenSleepPopout),
+                contentPadding = PaddingValues(15.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Last Sleep", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentSleep))
@@ -1443,8 +1691,11 @@ private fun HealthMonitorGrid(
             }
 
             // Steps Tile (tap for popout)
-            BevelCard(modifier = Modifier.weight(1f).clickable(onClick = onOpenActivityPopout), contentPadding = PaddingValues(15.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            BevelCard(
+                modifier = Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpenActivityPopout),
+                contentPadding = PaddingValues(15.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Steps", fontFamily = GeistSans, fontSize = 12.sp, color = c.textSecondary)
                         Box(Modifier.size(7.dp).clip(CircleShape).background(c.accentActivity))
@@ -1815,6 +2066,10 @@ private fun FitnessScreen(
         )
     }
 
+    var showCardioPopout by remember { mutableStateOf(false) }
+    var showSleepDebtPopout by remember { mutableStateOf(false) }
+    var selectedWorkout by remember { mutableStateOf<ExternalWorkoutSession?>(null) }
+
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BevelZoneCardioHeroCard(
@@ -1822,7 +2077,7 @@ private fun FitnessScreen(
                 settings = settings,
                 isMeasuringHrr = isMeasuringHrr,
                 onMeasureHrr = onMeasureHrr,
-                onOpenHr = {}
+                onOpenHr = { showCardioPopout = true }
             )
             SportSessionCard(
                 live = live,
@@ -1844,12 +2099,14 @@ private fun FitnessScreen(
                 isLoading = isLoadingWorkouts,
                 workouts = importedWorkouts,
                 onGrantPermissions = onGrantHealthPermissions,
-                onRefresh = onRefreshWorkouts
+                onRefresh = onRefreshWorkouts,
+                onSelectWorkout = { selectedWorkout = it }
             )
             HrZonesAndSleepDebtCard(
                 live = live,
                 settings = settings,
-                trends = savedTrends
+                trends = savedTrends,
+                onClick = { showSleepDebtPopout = true }
             )
         }
     }
@@ -1865,6 +2122,32 @@ private fun FitnessScreen(
             right()
         }
     }
+
+    if (showCardioPopout) {
+        CardioDetailPopout(
+            analytics = analytics,
+            settings = settings,
+            trends = savedTrends,
+            isMeasuringHrr = isMeasuringHrr,
+            onMeasureHrr = onMeasureHrr,
+            onDismiss = { showCardioPopout = false }
+        )
+    }
+    selectedWorkout?.let { workout ->
+        WorkoutDetailPopout(
+            workout = workout,
+            settings = settings,
+            onDismiss = { selectedWorkout = null }
+        )
+    }
+    if (showSleepDebtPopout) {
+        SleepDebtDetailPopout(
+            live = live,
+            settings = settings,
+            trends = savedTrends,
+            onDismiss = { showSleepDebtPopout = false }
+        )
+    }
 }
 
 @Composable
@@ -1873,7 +2156,8 @@ private fun SyncedWorkoutsCard(
     isLoading: Boolean,
     workouts: List<ExternalWorkoutSession>,
     onGrantPermissions: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onSelectWorkout: (ExternalWorkoutSession) -> Unit
 ) {
     val c = LocalBanditColors.current
     val zone = remember { java.time.ZoneId.systemDefault() }
@@ -1981,7 +2265,14 @@ private fun SyncedWorkoutsCard(
                     val z45 = w.zone4Min + w.zone5Min
                     val zSum = (w.zone1Min + w.zone2Min + w.zone3Min + z45).coerceAtLeast(1)
 
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectWorkout(w) }
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3141,7 +3432,8 @@ private fun ToggleRow(
 private fun HrZonesAndSleepDebtCard(
     live: RingLiveData,
     settings: BanditSettings,
-    trends: List<DailyTrendPoint>
+    trends: List<DailyTrendPoint>,
+    onClick: () -> Unit = {}
 ) {
     val c = LocalBanditColors.current
     val maxHr = settings.maxHrBpm.coerceIn(150, 220)
@@ -3162,7 +3454,7 @@ private fun HrZonesAndSleepDebtCard(
         (goalMin - live.sleepBlocks.size * 15).coerceAtLeast(0)
     } else 0
 
-    BevelCard(contentPadding = PaddingValues(15.dp)) {
+    BevelCard(modifier = Modifier.clickable(onClick = onClick), contentPadding = PaddingValues(15.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("HR Zones & Sleep Debt", fontFamily = GeistSans, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.textPrimary)
