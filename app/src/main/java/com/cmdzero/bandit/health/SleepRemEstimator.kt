@@ -38,7 +38,7 @@ object SleepRemEstimator {
         val nights = mutableListOf<MutableList<DecodedPacket.SleepBlock>>()
         for (block in sortedBlocks) {
             val prev = nights.lastOrNull()?.lastOrNull()
-            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 7200L) {
+            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 14_400L) {
                 nights += mutableListOf(block)
             } else {
                 nights.last() += block

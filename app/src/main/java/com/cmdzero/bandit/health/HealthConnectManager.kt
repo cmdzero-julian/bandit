@@ -1047,11 +1047,11 @@ class HealthConnectManager(private val context: Context) {
         val sorted = blocks.sortedBy { it.ringEpochSec }
         if (sorted.isEmpty()) return emptyList()
 
-        // Split into separate nights whenever there is a gap > 2 hours between consecutive 15-min blocks
+        // Split into separate nights only on gaps > 4 hours so early wakeup + back-to-sleep stays one session
         val groups = mutableListOf<MutableList<DecodedPacket.SleepBlock>>()
         for (block in sorted) {
             val prev = groups.lastOrNull()?.lastOrNull()
-            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 7200L) {
+            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 14_400L) {
                 groups += mutableListOf(block)
             } else {
                 groups.last() += block
@@ -1060,8 +1060,17 @@ class HealthConnectManager(private val context: Context) {
 
         return groups.mapNotNull { nightBlocks ->
             val stages = mutableListOf<SleepSessionRecord.Stage>()
+            var prevBlockEnd: Instant? = null
             for (block in nightBlocks) {
                 val blockStart = JRingProtocol.ringLocalEpochToInstant(block.ringEpochSec, zone)
+                val prevEnd = prevBlockEnd
+                if (prevEnd != null && blockStart.isAfter(prevEnd)) {
+                    stages += SleepSessionRecord.Stage(
+                        startTime = prevEnd,
+                        endTime = blockStart,
+                        stage = SleepSessionRecord.STAGE_TYPE_AWAKE
+                    )
+                }
                 var idx = 0
                 while (idx < block.samples.size) {
                     val sampleType = block.samples[idx]
@@ -1084,6 +1093,7 @@ class HealthConnectManager(private val context: Context) {
                     )
                     idx = endIdx
                 }
+                prevBlockEnd = blockStart.plusSeconds(block.samples.size * 60L)
             }
             if (stages.isEmpty()) return@mapNotNull null
 

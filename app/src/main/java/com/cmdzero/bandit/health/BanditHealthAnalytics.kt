@@ -254,12 +254,22 @@ object BanditHealthAnalytics {
         var sleepEndEpoch: Long? = null
 
         if (sortedBlocks.isNotEmpty()) {
-            // Flatten all 1-minute samples with their timestamps
+            // Flatten all 1-minute samples with their timestamps, filling inter-block awake gaps
             val flat = mutableListOf<Pair<Long, SleepStageSample>>()
+            var prevEndSec: Long? = null
             sortedBlocks.forEach { b ->
+                val pEnd = prevEndSec
+                if (pEnd != null && b.ringEpochSec > pEnd) {
+                    var t = pEnd
+                    while (t < b.ringEpochSec) {
+                        flat += t to SleepStageSample.AWAKE
+                        t += 60L
+                    }
+                }
                 b.samples.forEachIndexed { idx, sample ->
                     flat += (b.ringEpochSec + idx * 60L) to sample
                 }
+                prevEndSec = b.ringEpochSec + b.samples.size * 60L
             }
             val firstAsleepIdx = flat.indexOfFirst { it.second != SleepStageSample.AWAKE }
             val lastAsleepIdx = flat.indexOfLast { it.second != SleepStageSample.AWAKE }

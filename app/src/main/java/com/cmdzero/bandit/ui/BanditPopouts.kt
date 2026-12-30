@@ -597,16 +597,31 @@ fun SleepDetailPopout(
         }
     }
 
-    // Merge consecutive identical 15m blocks into readable stage segments
-    val stageSegments = remember(blockStages) {
+    // Merge consecutive identical 15m blocks into readable stage segments, inserting AWAKE rows for early-wakeup gaps
+    val stageSegments = remember(overnightBlocks, blockStages) {
         val out = mutableListOf<SleepSegmentRow>()
-        blockStages.forEach { (start, end, stage) ->
+        var prevEndEpoch: Long? = null
+        var prevEndLabel: String? = null
+        overnightBlocks.forEachIndexed { i, block ->
+            val (start, end, stage) = blockStages[i]
+            val pEnd = prevEndEpoch
+            if (pEnd != null && block.ringEpochSec > pEnd) {
+                val gapMin = ((block.ringEpochSec - pEnd) / 60L).toInt().coerceAtLeast(1)
+                val last = out.lastOrNull()
+                if (last != null && last.stage == SleepStageSample.AWAKE) {
+                    out[out.lastIndex] = last.copy(endLabel = start, minutes = last.minutes + gapMin)
+                } else {
+                    out += SleepSegmentRow(prevEndLabel ?: start, start, SleepStageSample.AWAKE, gapMin)
+                }
+            }
             val last = out.lastOrNull()
             if (last != null && last.stage == stage) {
                 out[out.lastIndex] = last.copy(endLabel = end, minutes = last.minutes + 15)
             } else {
                 out += SleepSegmentRow(start, end, stage, 15)
             }
+            prevEndEpoch = block.ringEpochSec + 900L
+            prevEndLabel = end
         }
         out
     }

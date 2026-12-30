@@ -96,28 +96,37 @@ object JRingProtocol {
         if (blocks.isEmpty()) return emptyList()
         val sorted = blocks.distinctBy { it.ringEpochSec }.sortedBy { it.ringEpochSec }
         val sessions = mutableListOf<MutableList<DecodedPacket.SleepBlock>>()
+        // Allow up to a 4-hour gap between sleep blocks so waking up early and going back to sleep
+        // stays part of the same overnight sleep instead of cutting off at the first wakeup.
         for (block in sorted) {
             val prev = sessions.lastOrNull()?.lastOrNull()
-            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 7200L) {
+            if (prev == null || (block.ringEpochSec - prev.ringEpochSec) > 14_400L) {
                 sessions += mutableListOf(block)
             } else {
                 sessions.last() += block
             }
         }
-        // Prefer a session whose wake-up (end) falls on targetDate
+        // Collect all overnight / morning sleep sessions belonging to targetDate (excluding late-afternoon naps >= 14:00)
         val matchingToday = sessions.filter { sess ->
             val endInst = ringLocalEpochToInstant(sess.last().ringEpochSec + 900L, zone)
-            val endDate = endInst.atZone(zone).toLocalDate()
+            val endZdt = endInst.atZone(zone)
+            val endDate = endZdt.toLocalDate()
             val startInst = ringLocalEpochToInstant(sess.first().ringEpochSec, zone)
             val startZdt = startInst.atZone(zone)
-            endDate == targetDate ||
-                (startZdt.toLocalDate() == targetDate.minusDays(1) && startZdt.hour >= 18 && endDate == targetDate.minusDays(1) && targetDate == LocalDate.now(zone))
+            val isOvernightOrMorning = endDate == targetDate && (startZdt.toLocalDate() == targetDate.minusDays(1) || startZdt.hour < 14)
+            val isPreMidnightTonight = startZdt.toLocalDate() == targetDate.minusDays(1) &&
+                startZdt.hour >= 18 && endDate == targetDate.minusDays(1) && targetDate == LocalDate.now(zone)
+            isOvernightOrMorning || isPreMidnightTonight
         }
         if (matchingToday.isNotEmpty()) {
-            // If multiple sessions ended on targetDate (e.g. a split night), return the longest main overnight session
-            return matchingToday.maxByOrNull { it.size } ?: emptyList()
+            // Merge all overnight/morning chunks (e.g. early wakeup + back to sleep) in chronological order
+            return matchingToday.flatten().distinctBy { it.ringEpochSec }.sortedBy { it.ringEpochSec }
         }
-        return emptyList()
+        // Fallback: if only an afternoon nap exists on targetDate, return the longest one
+        val anyEndingToday = sessions.filter { sess ->
+            ringLocalEpochToInstant(sess.last().ringEpochSec + 900L, zone).atZone(zone).toLocalDate() == targetDate
+        }
+        return anyEndingToday.maxByOrNull { it.size } ?: emptyList()
     }
 
     /** 0x16: Query stored periodic HR history */
