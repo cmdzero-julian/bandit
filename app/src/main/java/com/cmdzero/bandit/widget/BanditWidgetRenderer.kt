@@ -16,10 +16,7 @@ import com.cmdzero.bandit.ble.JRingProtocol
 import com.cmdzero.bandit.data.BanditPreferences
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 data class WidgetSnapshot(
     val ringName: String,
@@ -64,7 +61,6 @@ object BanditWidgetRenderer {
         val battery = (live?.batteryPercent ?: s.cachedBattery)?.takeIf { it in 1..100 }
         val connected = live?.connectionState == ConnectionState.CONNECTED
 
-        // Lightweight recovery estimate matching in-app logic
         val trends = BanditPreferences.parseDailyTrends(s.dailyTrendsCsv)
         val todayTrend = trends.lastOrNull { it.dateIso == todayIso }
         val recoveryPct = todayTrend?.readinessScore?.takeIf { it > 0 } ?: run {
@@ -105,315 +101,443 @@ object BanditWidgetRenderer {
 
     private data class Palette(
         val bgCard: Int,
-        val bgInner: Int,
         val border: Int,
-        val textPrimary: Int,
-        val textSecondary: Int,
-        val textTertiary: Int,
-        val unlitDot: Int,
-        val accentVitals: Int,
-        val accentActivity: Int,
-        val accentSleep: Int,
-        val accentGoogle: Int
+        val inkPrimary: Int,
+        val inkSecondary: Int,
+        val inkMuted: Int,
+        val dotUnlit: Int,
+        val liveDot: Int
     )
 
     private fun palette(isDark: Boolean): Palette = if (isDark) {
         Palette(
-            bgCard = Color.parseColor("#12151B"),
-            bgInner = Color.parseColor("#0E1117"),
-            border = Color.parseColor("#30FFFFFF"),
-            textPrimary = Color.parseColor("#F3F6FA"),
-            textSecondary = Color.parseColor("#8C96A6"),
-            textTertiary = Color.parseColor("#636D7E"),
-            unlitDot = Color.parseColor("#26FFFFFF"),
-            accentVitals = Color.parseColor("#34D399"),
-            accentActivity = Color.parseColor("#F59E0B"),
-            accentSleep = Color.parseColor("#7B88FF"),
-            accentGoogle = Color.parseColor("#38BDF8")
+            bgCard = Color.parseColor("#141518"),
+            border = Color.parseColor("#1EFFFFFF"),
+            inkPrimary = Color.parseColor("#F4F4F5"),
+            inkSecondary = Color.parseColor("#9A9AA0"),
+            inkMuted = Color.parseColor("#6E6E76"),
+            dotUnlit = Color.parseColor("#24FFFFFF"),
+            liveDot = Color.parseColor("#34D399")
         )
     } else {
         Palette(
-            bgCard = Color.parseColor("#FCFCF9"),
-            bgInner = Color.parseColor("#F3F1EA"),
-            border = Color.parseColor("#2414181F"),
-            textPrimary = Color.parseColor("#14181F"),
-            textSecondary = Color.parseColor("#566070"),
-            textTertiary = Color.parseColor("#848D9C"),
-            unlitDot = Color.parseColor("#1E14181F"),
-            accentVitals = Color.parseColor("#10B981"),
-            accentActivity = Color.parseColor("#D97706"),
-            accentSleep = Color.parseColor("#4F46E5"),
-            accentGoogle = Color.parseColor("#0284C7")
+            bgCard = Color.parseColor("#F6F6F5"),
+            border = Color.parseColor("#12000000"),
+            inkPrimary = Color.parseColor("#1C1C1E"),
+            inkSecondary = Color.parseColor("#7C7C82"),
+            inkMuted = Color.parseColor("#9A9AA0"),
+            dotUnlit = Color.parseColor("#1C1C1C1E"),
+            liveDot = Color.parseColor("#10B981")
         )
     }
 
-    private fun monoFont(context: Context, bold: Boolean = false): Typeface {
-        val base = runCatching { ResourcesCompat.getFont(context, R.font.geist_mono_variable) }.getOrNull()
-            ?: Typeface.MONOSPACE
-        return if (bold) Typeface.create(base, Typeface.BOLD) else base
+    private data class Fonts(
+        val light: Typeface,
+        val regular: Typeface,
+        val medium: Typeface
+    )
+
+    private fun loadFonts(context: Context): Fonts {
+        val light = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono_light) }.getOrNull() ?: Typeface.MONOSPACE
+        val regular = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono_regular) }.getOrNull() ?: Typeface.MONOSPACE
+        val medium = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono_medium) }.getOrNull() ?: Typeface.MONOSPACE
+        return Fonts(light = light, regular = regular, medium = medium)
     }
 
-    private fun drawCardBackground(canvas: Canvas, w: Float, h: Float, dp: Float, p: Palette, radiusDp: Float = 22f) {
-        val pad = 1.5f * dp
-        val rect = RectF(pad, pad, w - pad, h - pad)
-        val r = radiusDp * dp
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.bgCard; style = Paint.Style.FILL }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; style = Paint.Style.STROKE; strokeWidth = 1.1f * dp }
-        canvas.drawRoundRect(rect, r, r, fill)
-        canvas.drawRoundRect(rect, r, r, stroke)
-    }
+    // Crisp monochrome dot-matrix glyphs inspired by the RAD Weather cloud/sun icons
+    private val GLYPH_RING_HERO = arrayOf(
+        "..#####..",
+        ".##...##.",
+        "##.....##",
+        "##.....##",
+        "##.....##",
+        "##.....##",
+        "##.....##",
+        ".##...##.",
+        "..#####.."
+    )
 
-    private fun drawDotRing(
+    private val GLYPH_HEART_HERO = arrayOf(
+        ".##...##.",
+        "####.####",
+        "#########",
+        "#########",
+        ".#######.",
+        "..#####..",
+        "...###...",
+        "....#...."
+    )
+
+    private val GLYPH_HEART_SM = arrayOf(
+        ".#...#.",
+        "###.###",
+        "#######",
+        ".#####.",
+        "..###..",
+        "...#..."
+    )
+
+    private val GLYPH_MOON_SM = arrayOf(
+        "..###..",
+        ".###...",
+        "###....",
+        "###....",
+        ".###...",
+        "..####."
+    )
+
+    private val GLYPH_RING_SM = arrayOf(
+        ".#####.",
+        "##...##",
+        "#.....#",
+        "#.....#",
+        "##...##",
+        ".#####."
+    )
+
+    private val GLYPH_BOLT_SM = arrayOf(
+        "...##..",
+        "..##...",
+        ".#####.",
+        "...##..",
+        "..##...",
+        ".##...."
+    )
+
+    private val GLYPH_DROP_SM = arrayOf(
+        "...#...",
+        "..###..",
+        ".#####.",
+        "#######",
+        "#######",
+        ".#####."
+    )
+
+    private fun drawDotGlyph(
         canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-        progress: Float,
-        litColor: Int,
-        labelTop: String,
-        valueText: String,
-        dp: Float,
-        p: Palette,
-        mono: Typeface,
-        monoBold: Typeface
+        glyph: Array<String>,
+        centerX: Float,
+        centerY: Float,
+        dotSize: Float,
+        gap: Float,
+        color: Int
     ) {
-        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.textSecondary
-            textSize = 9.5f * dp
-            typeface = mono
-            textAlign = Paint.Align.CENTER
+        val rows = glyph.size
+        val cols = glyph.firstOrNull()?.length ?: return
+        val step = dotSize + gap
+        val totalW = cols * step - gap
+        val totalH = rows * step - gap
+        val startX = centerX - totalW / 2f
+        val startY = centerY - totalH / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.FILL
         }
-        canvas.drawText(labelTop, cx, cy - radius - 7f * dp, topPaint)
-
-        // Inner circle background + hairline ring
-        val innerFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.bgInner; style = Paint.Style.FILL }
-        val innerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; style = Paint.Style.STROKE; strokeWidth = 0.8f * dp }
-        canvas.drawCircle(cx, cy, radius, innerFill)
-        canvas.drawCircle(cx, cy, radius, innerStroke)
-
-        // 28 LED dots around ring
-        val dotCount = 28
-        val litCount = (dotCount * progress.coerceIn(0f, 1f)).roundToInt().coerceIn(0, dotCount)
-        val dotRingR = radius - 5.2f * dp
-        val dotR = 1.85f * dp
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        for (i in 0 until dotCount) {
-            val angle = (-90.0 + (360.0 / dotCount) * i) * (PI / 180.0)
-            val dx = cx + (dotRingR * cos(angle)).toFloat()
-            val dy = cy + (dotRingR * sin(angle)).toFloat()
-            dotPaint.color = if (i < litCount) litColor else p.unlitDot
-            canvas.drawCircle(dx, dy, dotR, dotPaint)
-        }
-
-        // Center value text
-        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.textPrimary
-            textSize = (if (valueText.length > 4) 12.5f else 15.5f) * dp
-            typeface = monoBold
-            textAlign = Paint.Align.CENTER
-        }
-        val textY = cy - (valPaint.descent() + valPaint.ascent()) / 2f
-        canvas.drawText(valueText, cx, textY, valPaint)
-    }
-
-    private fun drawDotBar(
-        canvas: Canvas,
-        left: Float,
-        top: Float,
-        width: Float,
-        height: Float,
-        progress: Float,
-        litColor: Int,
-        cols: Int,
-        rows: Int,
-        dp: Float,
-        p: Palette
-    ) {
-        val gapX = 2.4f * dp
-        val gapY = 2.0f * dp
-        val cellW = ((width - gapX * (cols - 1)) / cols).coerceAtLeast(1.5f)
-        val cellH = ((height - gapY * (rows - 1)) / rows).coerceAtLeast(1.5f)
-        val litCols = (cols * progress.coerceIn(0f, 1f)).roundToInt().coerceIn(0, cols)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val corner = 1.2f * dp
-        for (col in 0 until cols) {
-            paint.color = if (col < litCols) litColor else p.unlitDot
-            val x = left + col * (cellW + gapX)
-            for (row in 0 until rows) {
-                val y = top + row * (cellH + gapY)
-                canvas.drawRoundRect(RectF(x, y, x + cellW, y + cellH), corner, corner, paint)
+        val corner = dotSize * 0.22f
+        for (r in 0 until rows) {
+            val rowStr = glyph[r]
+            for (c in 0 until cols) {
+                if (rowStr[c] == '#') {
+                    val x = startX + c * step
+                    val y = startY + r * step
+                    canvas.drawRoundRect(RectF(x, y, x + dotSize, y + dotSize), corner, corner, paint)
+                }
             }
         }
     }
 
-    /** 4x2 Overview Widget: 3 Dot-Matrix LED Rings (Strain · Recovery · Sleep) + Vitals Footer */
+    private fun drawCardBackground(canvas: Canvas, w: Float, h: Float, dp: Float, p: Palette, radiusDp: Float = 26f) {
+        val pad = 1f * dp
+        val rect = RectF(pad, pad, w - pad, h - pad)
+        val r = radiusDp * dp
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.bgCard; style = Paint.Style.FILL }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; style = Paint.Style.STROKE; strokeWidth = 0.9f * dp }
+        canvas.drawRoundRect(rect, r, r, fill)
+        canvas.drawRoundRect(rect, r, r, stroke)
+    }
+
+    private fun formatCompactSteps(steps: Int): String = when {
+        steps >= 10_000 -> String.format("%.1fk", steps / 1000f)
+        steps >= 1_000 -> String.format("%.1fk", steps / 1000f)
+        else -> steps.toString()
+    }
+
+    private fun formatSleepShort(minutes: Int): String {
+        if (minutes <= 0) return "—"
+        val h = minutes / 60
+        val m = minutes % 60
+        return if (m == 0) "${h}h" else "${h}h${m.toString().padStart(2, '0')}"
+    }
+
+    /**
+     * 4x2 Overview Widget — direct monochrome RAD Weather–inspired layout:
+     * Top: Dot-matrix Ring hero icon + Light Recovery % + stacked HR / SpO2 | Right: Bandit / Battery
+     * Bottom: 4 airy forecast-style columns (SLEEP · STRAIN · HEART · SPO2) with mini dot-matrix glyphs.
+     */
     fun renderOverviewBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
         val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(180, 640) * dp).roundToInt()
-        val h = (heightDp.coerceIn(110, 480) * dp).roundToInt()
+        val w = (widthDp.coerceIn(200, 640) * dp).roundToInt()
+        val h = (heightDp.coerceIn(115, 480) * dp).roundToInt()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val p = palette(snap.isDark)
-        val mono = monoFont(context, false)
-        val monoBold = monoFont(context, true)
+        val fonts = loadFonts(context)
+
+        drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 26f)
+
+        val padX = 20f * dp
+        val topCenterY = h * 0.29f
+
+        // Hero dot-matrix Ring glyph on top-left
+        val heroDot = (2.7f * dp).coerceAtMost(h * 0.022f)
+        val heroGap = heroDot * 0.34f
+        val glyphW = 9 * (heroDot + heroGap)
+        drawDotGlyph(canvas, GLYPH_RING_HERO, padX + glyphW / 2f, topCenterY, heroDot, heroGap, p.inkPrimary)
+
+        // Hero Light Recovery figure (like "13°" in weather widget)
+        val heroText = snap.recoveryPct?.let { "$it%" } ?: "—"
+        val heroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = (31f * dp).coerceAtMost(h * 0.24f)
+            typeface = fonts.light
+        }
+        val heroX = padX + glyphW + 12f * dp
+        val heroBaseline = topCenterY - (heroPaint.descent() + heroPaint.ascent()) / 2f
+        canvas.drawText(heroText, heroX, heroBaseline, heroPaint)
+
+        // Compact stacked sub-readouts beside hero (like "^16° / v13°")
+        val subX = heroX + heroPaint.measureText(heroText) + 10f * dp
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 10f * dp
+            typeface = fonts.regular
+        }
+        val hrSub = snap.hrBpm?.let { "♥ $it" } ?: "♥ —"
+        val stpSub = "▲ ${formatCompactSteps(snap.steps)}"
+        canvas.drawText(hrSub, subX, topCenterY - 4f * dp, subPaint)
+        canvas.drawText(stpSub, subX, topCenterY + 10f * dp, subPaint)
+
+        // Right-aligned title & battery (like "Tootgarook / Overcast")
+        val titleRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = 13f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.RIGHT
+        }
+        val subRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 11f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText("Bandit", w - padX, topCenterY - 3f * dp, titleRightPaint)
+        val batText = snap.batteryPct?.let { "Ring $it%" } ?: if (snap.connected) "Connected" else "Offline"
+        canvas.drawText(batText, w - padX, topCenterY + 12f * dp, subRightPaint)
+
+        // Bottom 4 airy centered columns (exact rhythm of THU FRI SAT SUN)
+        data class ColItem(val label: String, val glyph: Array<String>, val primary: String, val secondary: String)
+        val sleepPct = ((snap.sleepMinutes * 100f) / snap.sleepGoalMinutes.coerceAtLeast(300)).roundToInt().coerceIn(0, 100)
+        val cols = listOf(
+            ColItem("SLEEP", GLYPH_MOON_SM, formatSleepShort(snap.sleepMinutes), "${sleepPct}%"),
+            ColItem("STRAIN", GLYPH_BOLT_SM, "${snap.strainPct}%", formatCompactSteps(snap.steps)),
+            ColItem("HEART", GLYPH_HEART_SM, snap.hrBpm?.toString() ?: "—", "bpm"),
+            ColItem("SPO₂", GLYPH_DROP_SM, snap.spo2Pct?.let { "$it%" } ?: "—", "O₂")
+        )
+
+        val colW = (w - padX * 2f) / cols.size
+        val labelY = h * 0.57f
+        val iconY = h * 0.69f
+        val priY = h * 0.83f
+        val secY = h * 0.93f
+
+        val colLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkMuted
+            textSize = 9.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+        val colPriPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = 12.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+        val colSecPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 10.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+
+        val smDot = 1.95f * dp
+        val smGap = 0.75f * dp
+        cols.forEachIndexed { idx, item ->
+            val cx = padX + colW * (idx + 0.5f)
+            canvas.drawText(item.label, cx, labelY, colLblPaint)
+            drawDotGlyph(canvas, item.glyph, cx, iconY, smDot, smGap, p.inkPrimary)
+            canvas.drawText(item.primary, cx, priY, colPriPaint)
+            canvas.drawText(item.secondary, cx, secY, colSecPaint)
+        }
+
+        return bmp
+    }
+
+    /**
+     * 2x2 Vitals Widget — weather-inspired monochrome JetBrains Mono card:
+     * Top: Dot-matrix Heart + large Light BPM on left | Right-aligned Bandit / 98%
+     * Bottom: 3 airy centered columns (SLEEP · REC · STEPS) with mini dot-matrix glyphs & stacked values.
+     */
+    fun renderVitalsBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
+        val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
+        val w = (widthDp.coerceIn(130, 520) * dp).roundToInt()
+        val h = (heightDp.coerceIn(130, 520) * dp).roundToInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val p = palette(snap.isDark)
+        val fonts = loadFonts(context)
+
+        drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 26f)
+
+        val padX = 16f * dp
+        val topY = h * 0.27f
+
+        // Top-left: Dot-matrix Heart + large Light HR figure
+        val heroDot = (2.15f * dp).coerceAtMost(w * 0.014f)
+        val heroGap = heroDot * 0.34f
+        val glyphW = 9 * (heroDot + heroGap)
+        drawDotGlyph(canvas, GLYPH_HEART_HERO, padX + glyphW / 2f, topY, heroDot, heroGap, p.inkPrimary)
+
+        val hrText = snap.hrBpm?.toString() ?: "—"
+        val heroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = (28f * dp).coerceAtMost(w * 0.175f)
+            typeface = fonts.light
+        }
+        val heroX = padX + glyphW + 8f * dp
+        val heroBaseline = topY - (heroPaint.descent() + heroPaint.ascent()) / 2f
+        canvas.drawText(hrText, heroX, heroBaseline, heroPaint)
+
+        // Top-right: clean right-aligned Bandit + battery (like Tootgarook / Overcast)
+        val titleRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = 11.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.RIGHT
+        }
+        val subRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 10f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText("Bandit", w - padX, topY - 3f * dp, titleRightPaint)
+        val batText = snap.batteryPct?.let { "$it%" } ?: "—"
+        canvas.drawText(batText, w - padX, topY + 11f * dp, subRightPaint)
+        if (snap.connected) {
+            val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.liveDot }
+            canvas.drawCircle(w - padX - subRightPaint.measureText(batText) - 5.5f * dp, topY + 7.5f * dp, 2.4f * dp, dotP)
+        }
+
+        // Bottom 3 airy centered columns (SLEEP · REC · STEPS)
+        data class ColItem(val label: String, val glyph: Array<String>, val primary: String, val secondary: String)
+        val cols = listOf(
+            ColItem("SLP", GLYPH_MOON_SM, formatSleepShort(snap.sleepMinutes), snap.spo2Pct?.let { "${it}% O₂" } ?: "—"),
+            ColItem("REC", GLYPH_RING_SM, snap.recoveryPct?.let { "$it%" } ?: "—", "ready"),
+            ColItem("STP", GLYPH_BOLT_SM, formatCompactSteps(snap.steps), "${snap.strainPct}%")
+        )
+
+        val colW = (w - padX * 2f) / cols.size
+        val labelY = h * 0.56f
+        val iconY = h * 0.68f
+        val priY = h * 0.82f
+        val secY = h * 0.92f
+
+        val colLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkMuted
+            textSize = 9f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+        val colPriPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = 11.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+        val colSecPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 9.5f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.CENTER
+        }
+
+        val smDot = 1.8f * dp
+        val smGap = 0.68f * dp
+        cols.forEachIndexed { idx, item ->
+            val cx = padX + colW * (idx + 0.5f)
+            canvas.drawText(item.label, cx, labelY, colLblPaint)
+            drawDotGlyph(canvas, item.glyph, cx, iconY, smDot, smGap, p.inkPrimary)
+            canvas.drawText(item.primary, cx, priY, colPriPaint)
+            canvas.drawText(item.secondary, cx, secY, colSecPaint)
+        }
+
+        return bmp
+    }
+
+    /** 4x1 Slim Monochrome Strip Widget: Dot-matrix Ring + Light Recovery % + compact vitals + subtle dot step bar */
+    fun renderStripBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
+        val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
+        val w = (widthDp.coerceIn(200, 640) * dp).roundToInt()
+        val h = (heightDp.coerceIn(52, 200) * dp).roundToInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val p = palette(snap.isDark)
+        val fonts = loadFonts(context)
 
         drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 22f)
 
         val padX = 16f * dp
-        val headerY = 22f * dp
+        val rowY = h * 0.44f
 
-        val hdrLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textTertiary; textSize = 10f * dp; typeface = monoBold }
-        canvas.drawText("01 // BANDIT", padX, headerY, hdrLeft)
+        val smDot = 1.8f * dp
+        val smGap = 0.65f * dp
+        drawDotGlyph(canvas, GLYPH_RING_SM, padX + 8f * dp, rowY - 1f * dp, smDot, smGap, p.inkPrimary)
 
-        val batStr = snap.batteryPct?.let { "$it%" } ?: "—"
-        val rightText = "${snap.ringName.uppercase().take(10)} · $batStr"
-        val hdrRight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 9.5f * dp; typeface = mono; textAlign = Paint.Align.RIGHT }
-        canvas.drawText(rightText, w - padX, headerY, hdrRight)
-
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (snap.connected) p.accentVitals else p.textTertiary }
-        val textW = hdrRight.measureText(rightText)
-        canvas.drawCircle(w - padX - textW - 7f * dp, headerY - 3.2f * dp, 3.2f * dp, dotPaint)
-
-        // 3 Dot-Matrix LED Rings across middle
-        val ringAreaTop = 34f * dp
-        val ringAreaBottom = h - 32f * dp
-        val cy = (ringAreaTop + ringAreaBottom) / 2f + 4f * dp
-        val maxRByH = (ringAreaBottom - ringAreaTop - 16f * dp) / 2f
-        val maxRByW = (w - padX * 2f) / 6.8f
-        val ringR = minOf(maxRByH, maxRByW).coerceIn(22f * dp, 44f * dp)
-
-        val colW = (w - padX * 2f) / 3f
-        val sleepVal = if (snap.sleepMinutes > 0) "${snap.sleepMinutes / 60}h${snap.sleepMinutes % 60}m" else "—"
-        val sleepProg = (snap.sleepMinutes.toFloat() / snap.sleepGoalMinutes).coerceIn(0f, 1f)
-
-        drawDotRing(canvas, padX + colW * 0.5f, cy, ringR, snap.strainPct / 100f, p.accentActivity, "STRAIN", "${snap.strainPct}%", dp, p, mono, monoBold)
-        drawDotRing(canvas, padX + colW * 1.5f, cy, ringR, (snap.recoveryPct ?: 0) / 100f, p.accentVitals, "RECOVERY", snap.recoveryPct?.let { "$it%" } ?: "—", dp, p, mono, monoBold)
-        drawDotRing(canvas, padX + colW * 2.5f, cy, ringR, sleepProg, p.accentSleep, "SLEEP", sleepVal, dp, p, mono, monoBold)
-
-        // Footer divider + vitals strip
-        val divY = h - 28f * dp
-        val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; strokeWidth = 0.8f * dp }
-        canvas.drawLine(padX, divY, w - padX, divY, divPaint)
-
-        val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 9.5f * dp; typeface = mono }
-        val stepsStr = String.format("%,d", snap.steps)
-        val hrStr = snap.hrBpm?.let { "$it BPM" } ?: "— BPM"
-        val spo2Str = snap.spo2Pct?.let { "$it%" } ?: "—"
-        canvas.drawText("STEPS $stepsStr  ·  HR $hrStr  ·  SPO₂ $spo2Str", padX, h - 11f * dp, footPaint)
-
-        return bmp
-    }
-
-    /** 2x2 Vitals & Battery Widget: Compact square terminal tile with 2x2 grid + dot-matrix step bar */
-    fun renderVitalsBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
-        val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(110, 520) * dp).roundToInt()
-        val h = (heightDp.coerceIn(110, 520) * dp).roundToInt()
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val p = palette(snap.isDark)
-        val mono = monoFont(context, false)
-        val monoBold = monoFont(context, true)
-
-        drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 22f)
-
-        val pad = 14f * dp
-        val hdrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textTertiary; textSize = 9.5f * dp; typeface = monoBold }
-        canvas.drawText("BANDIT", pad, 22f * dp, hdrPaint)
-
-        val batStr = snap.batteryPct?.let { "$it%" } ?: "—"
-        val batPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 9.5f * dp; typeface = mono; textAlign = Paint.Align.RIGHT }
-        canvas.drawText(batStr, w - pad, 22f * dp, batPaint)
-        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (snap.connected) p.accentVitals else p.textTertiary }
-        canvas.drawCircle(w - pad - batPaint.measureText(batStr) - 6f * dp, 18.8f * dp, 3f * dp, dotP)
-
-        val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; strokeWidth = 0.8f * dp }
-        canvas.drawLine(pad, 30f * dp, w - pad, 30f * dp, divPaint)
-
-        // 2x2 metrics grid
-        val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 8.5f * dp; typeface = mono }
-        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textPrimary; textSize = 16.5f * dp; typeface = monoBold }
-        val midX = w / 2f + 2f * dp
-        val gridTop = 36f * dp
-        val gridBottom = h - 34f * dp
-        val rowH = ((gridBottom - gridTop) / 2f).coerceAtLeast(36f * dp)
-        val row1Y = gridTop + rowH * 0.28f
-        val row2Y = gridTop + rowH * 1.28f
-
-        fun drawCell(x: Float, y: Float, label: String, value: String, dotCol: Int) {
-            dotP.color = dotCol
-            canvas.drawCircle(x + 3f * dp, y - 3f * dp, 2.8f * dp, dotP)
-            canvas.drawText(label, x + 9f * dp, y, lblPaint)
-            canvas.drawText(value, x, y + 19f * dp, valPaint)
+        val heroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkPrimary
+            textSize = 18f * dp
+            typeface = fonts.light
         }
+        val recStr = snap.recoveryPct?.let { "$it%" } ?: "—"
+        val heroBaseline = rowY - (heroPaint.descent() + heroPaint.ascent()) / 2f
+        canvas.drawText(recStr, padX + 22f * dp, heroBaseline, heroPaint)
 
-        drawCell(pad, row1Y, "HR", snap.hrBpm?.toString() ?: "—", p.accentVitals)
-        drawCell(midX, row1Y, "SPO₂", snap.spo2Pct?.let { "$it%" } ?: "—", p.accentGoogle)
-        drawCell(pad, row2Y, "SLEEP", if (snap.sleepMinutes > 0) "${snap.sleepMinutes / 60}h${snap.sleepMinutes % 60}m" else "—", p.accentSleep)
-        drawCell(midX, row2Y, "REC", snap.recoveryPct?.let { "$it%" } ?: "—", p.accentActivity)
-
-        // Bottom dot-matrix step progress bar
-        val barLabelY = h - 24f * dp
-        canvas.drawText("STEPS ${String.format("%,d", snap.steps)}", pad, barLabelY, lblPaint)
-        drawDotBar(
-            canvas = canvas,
-            left = pad,
-            top = h - 18f * dp,
-            width = w - pad * 2f,
-            height = 7f * dp,
-            progress = (snap.steps / 8000f).coerceIn(0f, 1f),
-            litColor = p.accentActivity,
-            cols = ((w - pad * 2f) / (7.5f * dp)).roundToInt().coerceIn(14, 36),
-            rows = 1,
-            dp = dp,
-            p = p
-        )
-
-        return bmp
-    }
-
-    /** 4x1 Slim Terminal Strip Widget: Steps dot-matrix bar + HR + Sleep + Battery */
-    fun renderStripBitmap(context: Context, widthDp: Int, heightDp: Int, snap: WidgetSnapshot): Bitmap {
-        val dp = context.resources.displayMetrics.density.coerceIn(2f, 4f)
-        val w = (widthDp.coerceIn(180, 640) * dp).roundToInt()
-        val h = (heightDp.coerceIn(48, 200) * dp).roundToInt()
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val p = palette(snap.isDark)
-        val mono = monoFont(context, false)
-        val monoBold = monoFont(context, true)
-
-        drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 18f)
-
-        val padX = 14f * dp
-        val topY = h * 0.42f
-
-        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (snap.connected) p.accentVitals else p.textTertiary }
-        canvas.drawCircle(padX + 3.5f * dp, topY - 3.5f * dp, 3.2f * dp, dotP)
-
-        val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textPrimary; textSize = 11f * dp; typeface = monoBold }
-        val stepsStr = String.format("%,d", snap.steps)
-        canvas.drawText("BANDIT  ·  $stepsStr STEPS", padX + 11f * dp, topY, leftPaint)
-
+        val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.inkSecondary
+            textSize = 10f * dp
+            typeface = fonts.regular
+            textAlign = Paint.Align.RIGHT
+        }
         val hrStr = snap.hrBpm?.let { "${it}bpm" } ?: "—"
-        val slpStr = if (snap.sleepMinutes > 0) "${snap.sleepMinutes / 60}h${snap.sleepMinutes % 60}m" else "—"
+        val slpStr = formatSleepShort(snap.sleepMinutes)
+        val stpStr = formatCompactSteps(snap.steps)
         val batStr = snap.batteryPct?.let { "$it%" } ?: "—"
-        val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.textSecondary; textSize = 10f * dp; typeface = mono; textAlign = Paint.Align.RIGHT }
-        canvas.drawText("HR $hrStr · SLP $slpStr · $batStr", w - padX, topY, rightPaint)
+        canvas.drawText("HR $hrStr · SLP $slpStr · STP $stpStr · $batStr", w - padX, rowY + 3f * dp, rightPaint)
 
-        drawDotBar(
-            canvas = canvas,
-            left = padX,
-            top = h * 0.60f,
-            width = w - padX * 2f,
-            height = 10f * dp,
-            progress = (snap.steps / 8000f).coerceIn(0f, 1f),
-            litColor = p.accentVitals,
-            cols = ((w - padX * 2f) / (7.5f * dp)).roundToInt().coerceIn(20, 56),
-            rows = 2,
-            dp = dp,
-            p = p
-        )
+        // Subtle monochrome dot-matrix step progress strip at bottom
+        val barTop = h * 0.72f
+        val barW = w - padX * 2f
+        val cols = (barW / (7f * dp)).roundToInt().coerceIn(20, 56)
+        val gapX = 2.6f * dp
+        val cellW = ((barW - gapX * (cols - 1)) / cols).coerceAtLeast(1.5f)
+        val cellH = (4.2f * dp).coerceAtMost(h * 0.12f)
+        val litCols = (cols * (snap.steps / 8000f).coerceIn(0f, 1f)).roundToInt().coerceIn(0, cols)
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        for (c in 0 until cols) {
+            barPaint.color = if (c < litCols) p.inkPrimary else p.dotUnlit
+            val x = padX + c * (cellW + gapX)
+            canvas.drawRoundRect(RectF(x, barTop, x + cellW, barTop + cellH), 1f * dp, 1f * dp, barPaint)
+        }
 
         return bmp
     }

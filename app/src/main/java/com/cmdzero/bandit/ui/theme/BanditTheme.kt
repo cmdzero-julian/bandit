@@ -18,21 +18,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.cmdzero.bandit.R
 
-@OptIn(ExperimentalTextApi::class)
-val GeistSans = FontFamily(
-    Font(R.font.geist_variable, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
-    Font(R.font.geist_variable, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
-    Font(R.font.geist_variable, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
-    Font(R.font.geist_variable, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
+val JetBrainsMono = FontFamily(
+    Font(R.font.jetbrains_mono_light, weight = FontWeight.Light),
+    Font(R.font.jetbrains_mono_regular, weight = FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, weight = FontWeight.Medium),
+    Font(R.font.jetbrains_mono_semibold, weight = FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono_bold, weight = FontWeight.Bold)
 )
 
-@OptIn(ExperimentalTextApi::class)
-val GeistMono = FontFamily(
-    Font(R.font.geist_mono_variable, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
-    Font(R.font.geist_mono_variable, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
-    Font(R.font.geist_mono_variable, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
-    Font(R.font.geist_mono_variable, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
-)
+val GeistSans = JetBrainsMono
+val GeistMono = JetBrainsMono
 
 @Immutable
 data class BanditColors(
