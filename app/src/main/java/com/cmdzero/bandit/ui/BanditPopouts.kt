@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.ui
 
+import com.cmdzero.bandit.health.BanditSleepEngine
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -571,8 +572,8 @@ fun SleepDetailPopout(
 ) {
     val c = LocalBanditColors.current
     val zone = remember { ZoneId.systemDefault() }
-    val overnightBlocks = remember(live.sleepBlocks) {
-        JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks, LocalDate.now(zone), zone)
+    val overnightBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) {
+        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(zone), zone)
     }
     val totalMin = if (isToday) overnightBlocks.size * 15 else selectedPoint.sleepMinutes
     val deepMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
@@ -1810,7 +1811,7 @@ fun SleepDebtDetailPopout(
                 val d = runCatching { LocalDate.parse(pt.dateIso) }.getOrNull()
                 Triple(d?.format(dayFmt)?.uppercase() ?: pt.dateIso, d?.format(shortFmt)?.uppercase() ?: pt.dateIso.takeLast(2), pt.sleepMinutes)
             }
-        val todayMin = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15
+        val todayMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15
         if (todayMin > 0) {
             past + Triple("LAST NIGHT", "NOW", todayMin)
         } else past

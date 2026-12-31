@@ -244,7 +244,7 @@ object BanditHealthAnalytics {
         today: LocalDate,
         zone: ZoneId
     ): SleepDepthAnalytics {
-        val sortedBlocks = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks, today, zone)
+        val sortedBlocks = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, today, zone)
         var efficiency: Int? = null
         var waso = 0
         var bedLabel: String? = null

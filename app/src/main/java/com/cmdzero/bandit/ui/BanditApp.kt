@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.ui
 
+import com.cmdzero.bandit.health.BanditSleepEngine
 import android.app.TimePickerDialog
 
 import androidx.compose.animation.AnimatedVisibility
@@ -655,8 +656,8 @@ private fun TodayScreen(
         heightCm = settings.profileHeightCm,
         sex = settings.profileSex
     )
-    val todaySleepBlocks = remember(live.sleepBlocks, todayDate) {
-        JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks, todayDate)
+    val todaySleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate) {
+        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate)
     }
     val todayPoint = DailyTrendPoint(
         dateIso = todayDate.toString(),
@@ -1562,7 +1563,7 @@ private fun HealthMonitorGrid(
     onOpenSpo2Popout: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val overnightSleepBlocks = remember(live.sleepBlocks) { JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks) }
+    val overnightSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) { BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) }
     val deepMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
     val totalSleep = if (isToday) overnightSleepBlocks.size * 15 else selectedPoint.sleepMinutes
@@ -1924,7 +1925,7 @@ private fun SevenDayTrendsCard(
         val prevToday = map[todayIso]
         map[todayIso] = DailyTrendPoint(
             dateIso = todayIso,
-            sleepMinutes = maxOf(JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15, prevToday?.sleepMinutes ?: 0),
+            sleepMinutes = maxOf(BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15, prevToday?.sleepMinutes ?: 0),
             readinessScore = recovery.readinessScore ?: (prevToday?.readinessScore ?: 0),
             rhrBpm = recovery.rhrBpm ?: (prevToday?.rhrBpm ?: 0),
             strainScore = maxOf(recovery.strainScore, prevToday?.strainScore ?: 0),
@@ -3736,7 +3737,7 @@ private fun HrZonesAndSleepDebtCard(
 
     val goalMin = settings.sleepGoalMinutes.coerceIn(300, 600)
     val recentSleep = trends.takeLast(7).map { it.sleepMinutes }.filter { it > 0 }
-    val todayOvernightMin = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15
+    val todayOvernightMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15
     val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else todayOvernightMin
     val debtMin = if (recentSleep.isNotEmpty()) {
         recentSleep.sumOf { (goalMin - it).coerceAtLeast(0) }

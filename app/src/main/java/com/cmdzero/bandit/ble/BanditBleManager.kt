@@ -721,7 +721,7 @@ class BanditBleManager(private val context: Context) {
                     if (decoded.bpm in 35..220) {
                         timedMap[ringLocalNow] = decoded.bpm
                     }
-                    val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(96).map { it.key to it.value }
+                    val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(288).map { it.key to it.value }
                     val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else updated
                     cur.copy(
                         heartRateBpm = decoded.bpm,
@@ -741,8 +741,8 @@ class BanditBleManager(private val context: Context) {
                         if (decoded.ringEpochSec > 0L) {
                             timedMap[decoded.ringEpochSec] = bpm
                         }
-                        val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(96).map { it.key to it.value }
-                        val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else (cur.storedHrHistory + bpm).takeLast(96)
+                        val sortedTimed = timedMap.entries.sortedBy { it.key }.takeLast(288).map { it.key to it.value }
+                        val histBpms = if (sortedTimed.isNotEmpty()) sortedTimed.map { it.second } else (cur.storedHrHistory + bpm).takeLast(288)
                         val merged = (cur.hrHistory + bpm).takeLast(64)
                         val enrichedSleep = SleepRemEstimator.enrichWithEstimatedRem(cur.sleepBlocks, sortedTimed)
                         val latestStoredBpm = sortedTimed.lastOrNull()?.second ?: bpm

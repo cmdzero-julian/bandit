@@ -659,17 +659,26 @@ class HealthConnectManager(private val context: Context) {
             writeBatch("Calories", listOf(calRec), "Active kcal ($effectiveActiveCals)")
         }
 
-        // 6. Sleep
+        // 6. Sleep (fused HR + 1m step motion + 0x11 ring hints via BanditSleepEngine)
         if (options.syncSleep &&
-            data.sleepBlocks.isNotEmpty() &&
+            (data.sleepBlocks.isNotEmpty() || data.storedHrTimed.size >= 4) &&
             granted.contains(HealthPermission.getWritePermission(SleepSessionRecord::class))
         ) {
-            val sleepRecords = buildSleepSessions(SleepRemEstimator.enrichWithEstimatedRem(data.sleepBlocks, data.storedHrTimed), zone)
+            val resolvedSleep = BanditSleepEngine.resolveOvernightSleep(
+                ringSleepBlocks = data.sleepBlocks,
+                stepBlocks = data.stepBlocks,
+                storedHrTimed = data.storedHrTimed,
+                targetDate = today,
+                zone = zone
+            ).ifEmpty {
+                SleepRemEstimator.enrichWithEstimatedRem(data.sleepBlocks, data.storedHrTimed)
+            }
+            val sleepRecords = buildSleepSessions(resolvedSleep, zone)
             if (sleepRecords.isNotEmpty()) {
                 writeBatch(
                     "Sleep",
                     sleepRecords,
-                    "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${data.sleepBlocks.size * 15}m)"
+                    "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${resolvedSleep.size * 15}m)"
                 )
             }
         }

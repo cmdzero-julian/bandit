@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.ui
 
+import com.cmdzero.bandit.health.BanditSleepEngine
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -207,7 +208,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val todayIso = LocalDate.now().toString()
                 val rec = computeRecovery(d, settings.value)
-                val todaySleepBlocks = JRingProtocol.overnightSleepBlocksForDate(d.sleepBlocks)
+                val todaySleepBlocks = BanditSleepEngine.resolveOvernightSleep(d.sleepBlocks, d.stepBlocks, d.storedHrTimed)
                 val sleepMin = todaySleepBlocks.size * 15
                 val sCur = settings.value
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
@@ -324,7 +325,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun computeRecovery(live: RingLiveData, s: BanditSettings): RecoveryBreakdown {
-        val overnightBlocks = JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks)
+        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed)
         val totalSleepMin = overnightBlocks.size * 15
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val deepPct = if (totalSleepMin > 0) ((deepMin * 100f) / totalSleepMin).toInt() else null
@@ -952,7 +953,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun buildExportJson(): String {
         val d = liveData.value
-        val overnightBlocks = JRingProtocol.overnightSleepBlocksForDate(d.sleepBlocks)
+        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(d.sleepBlocks, d.stepBlocks, d.storedHrTimed)
         val totalSleepMin = overnightBlocks.size * 15
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val remMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }

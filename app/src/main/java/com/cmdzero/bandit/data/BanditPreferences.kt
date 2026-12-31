@@ -535,7 +535,7 @@ class BanditPreferences(private val context: Context) {
 
     suspend fun saveCachedHrTimed(timed: List<Pair<Long, Int>>) {
         if (timed.isEmpty()) return
-        val encoded = timed.takeLast(96).joinToString(";") { (ts, bpm) -> "$ts:$bpm" }
+        val encoded = timed.takeLast(288).joinToString(";") { (ts, bpm) -> "$ts:$bpm" }
         context.dataStore.edit { it[Keys.CACHED_HR_TIMED_CSV] = encoded }
     }
 

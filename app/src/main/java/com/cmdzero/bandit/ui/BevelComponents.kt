@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.ui
 
+import com.cmdzero.bandit.health.BanditSleepEngine
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,6 +36,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import java.time.LocalTime
+import com.cmdzero.bandit.ble.SleepStageSample
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -266,9 +272,16 @@ fun BevelHeroTrioCard(
     onOpenSleep: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val sleepMin = overrideSleepMinutes ?: (JRingProtocol.overnightSleepBlocksForDate(live.sleepBlocks).size * 15)
+    val resolvedSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) {
+        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed)
+    }
+    val sleepMin = overrideSleepMinutes ?: (resolvedSleepBlocks.size * 15)
     val steps = overrideSteps ?: live.steps
-    val coachingText = buildCoachingLine(live, recovery, sleepMin, steps)
+    val defaultSlot = remember { currentCoachingSlot() }
+    var selectedSlot by remember { mutableStateOf(defaultSlot) }
+    val brief = remember(live, recovery, sleepMin, steps, resolvedSleepBlocks, selectedSlot) {
+        buildCoachingBrief(selectedSlot, live, recovery, sleepMin, steps, resolvedSleepBlocks)
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -335,50 +348,289 @@ fun BevelHeroTrioCard(
             HorizontalDivider(color = c.borderSubtle)
             Spacer(Modifier.height(10.dp))
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "COACHING · ${selectedSlot.fullTitle}",
+                    fontFamily = GeistMono,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.8.sp,
+                    color = c.textTertiary
+                )
+                if (selectedSlot == defaultSlot) {
+                    Text(
+                        text = "NOW",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 9.5.sp,
+                        color = c.accentVitals
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            // 4 time-of-day check-in tabs (auto-selected by clock, tappable anytime)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CoachingSlot.entries.forEach { slot ->
+                    val active = slot == selectedSlot
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) c.textPrimary else c.bgPill)
+                            .clickable { selectedSlot = slot }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = slot.chipLabel,
+                            fontFamily = GeistMono,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 10.sp,
+                            color = if (active) c.bgCard else c.textSecondary
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = "COACHING",
-                fontFamily = GeistMono,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 10.sp,
-                letterSpacing = 0.9.sp,
-                color = c.textTertiary
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = coachingText,
+                text = brief.headline,
                 fontFamily = GeistSans,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = c.textPrimary
             )
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                brief.lines.forEach { line ->
+                    Text(
+                        text = line,
+                        fontFamily = GeistSans,
+                        fontSize = 12.sp,
+                        lineHeight = 17.5.sp,
+                        color = c.textSecondary
+                    )
+                }
+            }
+            if (brief.nextCue.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.bgPill)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = brief.nextCue,
+                        fontFamily = GeistSans,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.5.sp,
+                        color = c.textPrimary
+                    )
+                }
+            }
         }
     }
 }
 
-private fun buildCoachingLine(
+private enum class CoachingSlot(val chipLabel: String, val fullTitle: String) {
+    WAKE("WAKE", "MORNING BRIEF"),
+    LUNCH("LUNCH", "MIDDAY CHECK-IN"),
+    ARVO("ARVO", "AFTERNOON PULSE"),
+    BED("BED", "BEFORE BED")
+}
+
+private data class CoachingBrief(
+    val headline: String,
+    val lines: List<String>,
+    val nextCue: String
+)
+
+private fun currentCoachingSlot(): CoachingSlot {
+    val now = LocalTime.now()
+    val minOfDay = now.hour * 60 + now.minute
+    return when {
+        minOfDay in (5 * 60)..(11 * 60 + 29) -> CoachingSlot.WAKE
+        minOfDay in (11 * 60 + 30)..(15 * 60 + 29) -> CoachingSlot.LUNCH
+        minOfDay in (15 * 60 + 30)..(19 * 60 + 59) -> CoachingSlot.ARVO
+        else -> CoachingSlot.BED
+    }
+}
+
+private fun formatDur(min: Int): String = if (min <= 0) "—" else "${min / 60}h ${min % 60}m"
+
+private fun buildCoachingBrief(
+    slot: CoachingSlot,
     live: RingLiveData,
     recovery: RecoveryBreakdown,
     sleepMin: Int,
-    steps: Int
-): String {
-    if (live.connectionState != ConnectionState.CONNECTED && recovery.readinessScore == null && steps == 0) {
-        return "Connect your ring to calculate today's Strain, Recovery, and Sleep scores."
+    steps: Int,
+    sleepBlocks: List<com.cmdzero.bandit.ble.DecodedPacket.SleepBlock>
+): CoachingBrief {
+    if (live.connectionState != ConnectionState.CONNECTED && recovery.readinessScore == null && steps == 0 && sleepMin == 0) {
+        return CoachingBrief(
+            headline = "Waiting for your ring data.",
+            lines = listOf("Connect your ring and pull a fresh sync to unlock morning, lunch, afternoon, and bedtime rundowns."),
+            nextCue = "Tip: Leave Auto HR on 10m overnight so Bandit can map your sleep and resting baseline."
+        )
     }
+
     val rd = recovery.readinessScore
     val sl = recovery.sleepScore
-    return when {
-        rd != null && rd >= 80 && (sl == null || sl >= 75) ->
-            "Strong recovery today. Your body is primed for higher intensity—aim for 55%–85% Strain."
-        rd != null && rd >= 65 ->
-            "Balanced recovery today. Good window for steady Zone 2 aerobic training or moderate activity."
-        rd != null && rd < 65 && sleepMin in 1..359 ->
-            "Lighter sleep (${sleepMin / 60}h ${sleepMin % 60}m) and fair recovery. Focus on Zone 1 movement and an earlier night."
-        rd != null && rd < 65 ->
-            "Recovery is lower than usual. Keep strain gentle today and prioritise rest."
-        steps > 0 ->
-            "Tracking ${String.format("%,d", steps)} steps so far today. Wear the ring overnight to unlock Sleep and Recovery coaching."
-        else ->
-            "Ring is synced and recording heart rate every 10 minutes. Scores refine automatically as samples arrive."
+    val strain = recovery.strainScore
+    val rhr = recovery.rhrBpm ?: live.restingHeartRateBpm
+    val rhrBase = recovery.rhrBaseline7d
+    val hrNow = live.heartRateBpm
+    val spo2 = recovery.spo2Pct ?: live.spo2Percent
+    val deepMin = sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+    val remMin = sleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+    val deepPct = if (sleepMin > 0) ((deepMin * 100f) / sleepMin).roundToInt() else null
+    val remPct = if (sleepMin > 0) ((remMin * 100f) / sleepMin).roundToInt() else null
+    val stepsFmt = String.format("%,d", steps)
+
+    val targetStrainRange = when {
+        rd != null && rd >= 80 -> "55%–85%"
+        rd != null && rd >= 65 -> "35%–60%"
+        rd != null -> "15%–35%"
+        else -> "35%–55%"
+    }
+
+    return when (slot) {
+        CoachingSlot.WAKE -> {
+            val headline = when {
+                rd != null && rd >= 80 -> "Well recovered (${rd}%) — green light to push today."
+                rd != null && rd >= 65 -> "Steady recovery (${rd}%) — good shape for a balanced day."
+                rd != null -> "Lower recovery (${rd}%) — your body is asking for a lighter pace."
+                sleepMin > 0 -> "Logged ${formatDur(sleepMin)} overnight — building your baseline."
+                else -> "Ring is active — wear it tonight to unlock morning recovery reads."
+            }
+            val lines = mutableListOf<String>()
+            if (sleepMin > 0) {
+                val stageNote = buildString {
+                    if (deepPct != null && remPct != null) {
+                        append(" (${deepPct}% Deep, ${remPct}% REM)")
+                    }
+                }
+                val qualityDesc = when {
+                    sleepMin >= 450 -> "a solid full night that should keep energy steady"
+                    sleepMin >= 360 -> "decent rest, though slightly under a full 7.5–8h recharge"
+                    else -> "a shorter night, so expect a dip in focus or stamina later on"
+                }
+                lines += "Sleep: ${formatDur(sleepMin)}$stageNote — $qualityDesc."
+            } else {
+                lines += "Sleep: No overnight blocks recorded yet for today."
+            }
+            if (rhr != null) {
+                val baseNote = when {
+                    rhrBase != null && rhr <= rhrBase - 2 -> "$rhr bpm (${rhrBase - rhr} bpm below your 7-day avg of $rhrBase) — a strong sign your nervous system bounced back."
+                    rhrBase != null && rhr >= rhrBase + 3 -> "$rhr bpm (${rhr - rhrBase} bpm above your 7-day avg of $rhrBase) — usually points to lingering fatigue, late food/drinks, or stress."
+                    rhrBase != null -> "$rhr bpm, right on your 7-day baseline ($rhrBase bpm) — steady overnight recovery."
+                    else -> "$rhr bpm resting baseline overnight."
+                }
+                val o2Note = spo2?.let { " Blood oxygen held at $it%." } ?: ""
+                lines += "Heart: $baseNote$o2Note"
+            }
+            val cue = when {
+                rd != null && rd >= 80 -> "Today's aim: Target $targetStrainRange Strain — great day for a hard run, futsal, or heavy session."
+                rd != null && rd >= 65 -> "Today's aim: Target $targetStrainRange Strain — steady Zone 2 cardio or normal training fits best."
+                else -> "Today's aim: Keep Strain around $targetStrainRange — easy walk, mobility, and hydrate early."
+            }
+            CoachingBrief(headline, lines, cue)
+        }
+
+        CoachingSlot.LUNCH -> {
+            val paceWord = when {
+                steps >= 4500 -> "ahead of pace"
+                steps >= 2200 -> "right on track"
+                else -> "on the quieter side"
+            }
+            val headline = "Midday check-in: $stepsFmt steps ($paceWord) · Strain $strain%."
+            val lines = mutableListOf<String>()
+            lines += "Activity: You've logged $stepsFmt steps and $strain% Strain so far against a $targetStrainRange daily target — " + when {
+                strain >= 55 -> "you've already banked a big chunk of today's workload."
+                steps >= 3500 -> "solid morning movement without burning through your reserves."
+                else -> "plenty of room left in the tank for an afternoon walk or workout."
+            }
+            if (hrNow != null && rhr != null) {
+                val diff = hrNow - rhr
+                val hrMeaning = when {
+                    diff <= 14 -> "calm and close to your $rhr bpm resting rate — low physiological stress right now."
+                    diff <= 28 -> "normal active daytime range above your $rhr bpm resting baseline."
+                    else -> "running noticeably above your $rhr bpm resting rate — could be recent movement, coffee, or midday stress."
+                }
+                lines += "Heart rate: Sitting at $hrNow bpm — $hrMeaning"
+            } else if (hrNow != null) {
+                lines += "Heart rate: Currently $hrNow bpm."
+            }
+            val cue = if (steps < 2500) {
+                "Midday cue: A quick 15-minute walk after lunch will wake up circulation and lift your afternoon energy."
+            } else {
+                "Midday cue: Good momentum — refuel, hydrate, and keep steady energy into the afternoon."
+            }
+            CoachingBrief(headline, lines, cue)
+        }
+
+        CoachingSlot.ARVO -> {
+            val headline = when {
+                strain >= 70 -> "Big day already — Strain is at $strain% ($stepsFmt steps)."
+                strain >= 40 -> "Solid afternoon progress — $strain% Strain and $stepsFmt steps."
+                else -> "Light afternoon load ($strain% Strain · $stepsFmt steps) — room to move."
+            }
+            val lines = mutableListOf<String>()
+            lines += "Load vs Recovery: With Recovery at ${rd?.let { "$it%" } ?: "—"} and Strain at $strain%, " + when {
+                rd != null && rd < 65 && strain >= 50 -> "you've already pushed past your ideal gentle range — avoid stacking late high-intensity work."
+                strain >= 70 -> "you've hit a strong training stimulus today; prioritise protein, water, and recovery from here."
+                rd != null && rd >= 75 && strain < 45 -> "your body still has plenty of headroom for a proper afternoon workout or Zone 2–3 session."
+                else -> "you're sitting comfortably inside a sustainable daily workload."
+            }
+            if (hrNow != null && rhr != null) {
+                lines += "Vitals: Current HR is $hrNow bpm (resting baseline $rhr bpm)" +
+                    (spo2?.let { " with SpO₂ at $it%." } ?: ".")
+            }
+            val cue = if (strain < 40 && (rd == null || rd >= 65)) {
+                "Afternoon cue: Good window for a 25–45 min session or brisk walk before evening wind-down."
+            } else {
+                "Afternoon cue: Ease off hard intensity after 7 PM so your heart rate drops cleanly before bed."
+            }
+            CoachingBrief(headline, lines, cue)
+        }
+
+        CoachingSlot.BED -> {
+            val headline = when {
+                strain >= 65 -> "Day wrapped at $strain% Strain ($stepsFmt steps) — earned a deep recharge."
+                steps >= 6000 -> "Balanced day ($stepsFmt steps · $strain% Strain) — time to wind down."
+                else -> "Lower-strain day ($stepsFmt steps · $strain% Strain) — set up a clean night."
+            }
+            val lines = mutableListOf<String>()
+            if (hrNow != null && rhr != null) {
+                val diff = hrNow - rhr
+                val windDown = when {
+                    diff <= 10 -> "already close to your $rhr bpm resting rate — your body is shifting smoothly into sleep mode."
+                    diff <= 20 -> "settling toward your $rhr bpm resting rate — a quiet 20–30 minutes will bring it down nicely."
+                    else -> "still ${diff} bpm above your $rhr bpm resting rate — late meals, screens, or a late workout can keep it elevated."
+                }
+                lines += "Evening HR: $hrNow bpm — $windDown"
+            }
+            val sleepBankNote = when {
+                sleepMin in 1..389 -> "You only got ${formatDur(sleepMin)} last night, so heading to bed 30–45 min earlier tonight will pay off tomorrow."
+                sleepMin >= 450 -> "You came off a strong ${formatDur(sleepMin)} night — keeping a consistent bedtime protects your Deep & REM cycles."
+                else -> "Keep the ring snug on your finger overnight so Bandit's HR + motion engine captures your full sleep."
+            }
+            lines += "Sleep outlook: $sleepBankNote"
+            val batNote = live.batteryPercent?.let { if (it <= 25) " (Ring battery is $it% — top it up before bed!)" else "" } ?: ""
+            val cue = "Before bed: Dim lights, skip late caffeine/heavy food, and aim for a consistent lights-out window.$batNote"
+            CoachingBrief(headline, lines, cue)
+        }
     }
 }
 

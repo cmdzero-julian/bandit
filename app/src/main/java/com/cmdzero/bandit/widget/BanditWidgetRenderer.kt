@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.widget
 
+import com.cmdzero.bandit.health.BanditSleepEngine
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -52,7 +53,17 @@ object BanditWidgetRenderer {
         } else {
             BanditPreferences.parseCachedSleepBlocks(s.cachedSleepCsv)
         }
-        val overnight = JRingProtocol.overnightSleepBlocksForDate(blocks)
+        val stepBlocks = if (live != null && live.stepBlocks.isNotEmpty()) {
+            live.stepBlocks
+        } else {
+            BanditPreferences.parseCachedStepBlocks(s.cachedStepBlocksCsv)
+        }
+        val hrTimed = if (live != null && live.storedHrTimed.isNotEmpty()) {
+            live.storedHrTimed
+        } else {
+            BanditPreferences.parseCachedHrTimed(s.cachedHrTimedCsv)
+        }
+        val overnight = BanditSleepEngine.resolveOvernightSleep(blocks, stepBlocks, hrTimed)
         val sleepMin = overnight.size * 15
 
         val hr = live?.heartRateBpm ?: s.cachedHr

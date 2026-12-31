@@ -162,7 +162,7 @@ class BanditSyncWorker(
                     prefs.recordDailyRhr(todayIso, rhr)
                 }
 
-                val overnightSleep = JRingProtocol.overnightSleepBlocksForDate(snap.sleepBlocks)
+                val overnightSleep = BanditSleepEngine.resolveOvernightSleep(snap.sleepBlocks, snap.stepBlocks, snap.storedHrTimed)
                 val sleepMin = overnightSleep.size * 15
                 if (snap.steps > 0 || sleepMin > 0 || snap.restingHeartRateBpm != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
