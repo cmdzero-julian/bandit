@@ -164,7 +164,7 @@ class BanditSyncWorker(
 
                 val confirmedWin = settings.confirmedSleepWindowFor(LocalDate.now())
                 val overnightSleep = BanditSleepEngine.resolveOvernightSleep(snap.sleepBlocks, snap.stepBlocks, snap.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), confirmedWin)
-                val sleepMin = overnightSleep.size * 15
+                val sleepMin = BanditSleepEngine.asleepMinutes(overnightSleep)
                 if (snap.steps > 0 || sleepMin > 0 || snap.restingHeartRateBpm != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
                         ringCalories = snap.calories,

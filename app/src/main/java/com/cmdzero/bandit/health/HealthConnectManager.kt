@@ -680,7 +680,7 @@ class HealthConnectManager(private val context: Context) {
                 writeBatch(
                     "Sleep",
                     sleepRecords,
-                    "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${resolvedSleep.size * 15}m)"
+                    "Sleep (${sleepRecords.size} night${if (sleepRecords.size > 1) "s" else ""}, ${BanditSleepEngine.asleepMinutes(resolvedSleep)}m)"
                 )
             }
         }

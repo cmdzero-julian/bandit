@@ -684,7 +684,7 @@ private fun TodayScreen(
     }
     val todayPoint = DailyTrendPoint(
         dateIso = todayDate.toString(),
-        sleepMinutes = todaySleepBlocks.size * 15,
+        sleepMinutes = BanditSleepEngine.asleepMinutes(todaySleepBlocks),
         readinessScore = recovery.readinessScore ?: 0,
         rhrBpm = recovery.rhrBpm ?: 0,
         strainScore = recovery.strainScore,
@@ -759,7 +759,7 @@ private fun TodayScreen(
                 val hmFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
                 val bedStr = Instant.ofEpochSecond(estBounds.first).atZone(zone).format(hmFmt)
                 val wakeStr = Instant.ofEpochSecond(estBounds.second).atZone(zone).format(hmFmt)
-                val estMin = todaySleepBlocks.size * 15
+                val estMin = BanditSleepEngine.asleepMinutes(todaySleepBlocks)
                 val c = LocalBanditColors.current
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -1691,7 +1691,7 @@ private fun HealthMonitorGrid(
     val overnightSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, confirmedSleepWin) { BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), confirmedSleepWin) }
     val deepMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
-    val totalSleep = if (isToday) overnightSleepBlocks.size * 15 else selectedPoint.sleepMinutes
+    val totalSleep = if (isToday) BanditSleepEngine.asleepMinutes(overnightSleepBlocks) else selectedPoint.sleepMinutes
     val lightMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } } else (totalSleep - deepMin - remMin).coerceAtLeast(0)
     val displaySteps = if (isToday) live.steps else selectedPoint.steps
     val displayActiveCals = if (isToday) {
@@ -2050,7 +2050,7 @@ private fun SevenDayTrendsCard(
     val displayPoints = remember(trends, live.steps, live.sleepBlocks.size, recovery.readinessScore, recovery.rhrBpm, confirmedSleepWindow) {
         val map = trends.associateBy { it.dateIso }.toMutableMap()
         val prevToday = map[todayIso]
-        val resolvedMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, ZoneId.systemDefault(), confirmedSleepWindow).size * 15
+        val resolvedMin = BanditSleepEngine.asleepMinutes(BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, ZoneId.systemDefault(), confirmedSleepWindow))
         map[todayIso] = DailyTrendPoint(
             dateIso = todayIso,
             sleepMinutes = if (confirmedSleepWindow != null) resolvedMin else maxOf(resolvedMin, prevToday?.sleepMinutes ?: 0),
@@ -3865,7 +3865,7 @@ private fun HrZonesAndSleepDebtCard(
 
     val goalMin = settings.sleepGoalMinutes.coerceIn(300, 600)
     val recentSleep = trends.takeLast(7).map { it.sleepMinutes }.filter { it > 0 }
-    val todayOvernightMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()).size * 15
+    val todayOvernightMin = BanditSleepEngine.asleepMinutes(BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()))
     val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else todayOvernightMin
     val debtMin = if (recentSleep.isNotEmpty()) {
         recentSleep.sumOf { (goalMin - it).coerceAtLeast(0) }

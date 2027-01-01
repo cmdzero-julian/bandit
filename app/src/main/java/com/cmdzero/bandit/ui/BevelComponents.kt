@@ -281,7 +281,7 @@ fun BevelHeroTrioCard(
             confirmedWindow = confirmedSleepWindow
         )
     }
-    val sleepMin = overrideSleepMinutes ?: (resolvedSleepBlocks.size * 15)
+    val sleepMin = overrideSleepMinutes ?: BanditSleepEngine.asleepMinutes(resolvedSleepBlocks)
     val steps = overrideSteps ?: live.steps
     val defaultSlot = remember { currentCoachingSlot() }
     var selectedSlot by remember { mutableStateOf(defaultSlot) }

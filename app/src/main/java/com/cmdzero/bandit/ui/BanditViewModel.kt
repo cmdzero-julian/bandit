@@ -224,7 +224,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 val todaySleepBlocks = BanditSleepEngine.resolveOvernightSleep(
                     d.sleepBlocks, d.stepBlocks, d.storedHrTimed, todayDate, ZoneId.systemDefault(), sCur.confirmedSleepWindowFor(todayDate)
                 )
-                val sleepMin = todaySleepBlocks.size * 15
+                val sleepMin = BanditSleepEngine.asleepMinutes(todaySleepBlocks)
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
                         ringCalories = d.calories,
@@ -343,7 +343,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(
             live.sleepBlocks, live.stepBlocks, live.storedHrTimed, today, ZoneId.systemDefault(), s.confirmedSleepWindowFor(today)
         )
-        val totalSleepMin = overnightBlocks.size * 15
+        val totalSleepMin = BanditSleepEngine.asleepMinutes(overnightBlocks)
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val deepPct = if (totalSleepMin > 0) ((deepMin * 100f) / totalSleepMin).toInt() else null
 
@@ -647,7 +647,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             val resolved = BanditSleepEngine.resolveOvernightSleep(
                 d.sleepBlocks, d.stepBlocks, d.storedHrTimed, today, zone, startEpochSec to endEpochSec
             )
-            val sleepMin = resolved.size * 15
+            val sleepMin = BanditSleepEngine.asleepMinutes(resolved)
             val deepMin = resolved.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
             val remMin = resolved.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
             val rec = computeRecovery(d, s)
@@ -1068,7 +1068,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
         val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(
             d.sleepBlocks, d.stepBlocks, d.storedHrTimed, LocalDate.now(zone), zone, settings.value.confirmedSleepWindowFor(LocalDate.now(zone))
         )
-        val totalSleepMin = overnightBlocks.size * 15
+        val totalSleepMin = BanditSleepEngine.asleepMinutes(overnightBlocks)
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val remMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
         val lightMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }

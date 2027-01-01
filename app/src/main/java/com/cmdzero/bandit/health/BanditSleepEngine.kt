@@ -12,22 +12,30 @@ import kotlin.math.roundToInt
 /**
  * Signal-fused sleep tracker built on Bandit's side to replace unreliable ring firmware (0x11)
  * sleep cutoffs. Fuses:
- *  1. 10-minute periodic Heart Rate (storedHrTimed) — proves the ring is worn on-finger and
- *     detects the physiological overnight HR dip vs daytime awake baseline + wake-up HR surge.
- *  2. 1-minute / 15-minute Step Blocks (stepBlocks) — detects sustained stillness vs walking
- *     and trims bedtime/wake-up boundaries cleanly.
- *  3. Ring 0x11 sleep blocks — used as a secondary corroborating hint (never allowed to cut
- *     off sleep early after a wake-up/back-to-sleep event).
- *  4. Optional user-confirmed [inBed .. outOfBed] window — when confirmed in the morning,
- *     Bandit locks those exact bounds and fills every 15-min slot inside with Deep / Light /
- *     REM / Awake stages from HR + 1-min step motion + 0x11 hints.
+ *  1. 10-minute periodic Heart Rate (storedHrTimed) — detects overnight HR dip, sympathetic
+ *     wake-up HR surges (even while lying still in bed), and Deep/REM/Light transitions.
+ *  2. 1-minute / 15-minute Step Blocks (stepBlocks) — detects getting out of bed, restless
+ *     movement, and minute-level micro-awakenings.
+ *  3. Ring 0x11 sleep blocks — used as accelerometer corroboration for both DEEP and AWAKE
+ *     episodes (never allowed to cut off sleep early after a wake-up/back-to-sleep event).
+ *  4. Optional user-confirmed [inBed .. outOfBed] window — locks exact bounds and fills every
+ *     15-min slot inside with Deep / Light / REM / Awake stages.
  *
- * Outputs standard 15-minute DecodedPacket.SleepBlock lists so Home, Sleep Popout, Recovery,
- * Widgets, and Health Connect / Google Health sync all stay 100% consistent.
+ * Outputs standard 15-minute DecodedPacket.SleepBlock lists (including explicit AWAKE blocks
+ * for awake stretches) so Sleep Timeline, Stage Log, WASO/Efficiency, Widgets, and Health
+ * Connect / Google Health sync all stay 100% consistent.
  */
 object BanditSleepEngine {
 
     private const val SLOT_SEC = 900L // 15 minutes
+
+    /** Total actual asleep minutes (Deep + REM + Light), excluding AWAKE minutes. */
+    fun asleepMinutes(blocks: List<DecodedPacket.SleepBlock>): Int =
+        blocks.sumOf { b -> b.samples.count { it != SleepStageSample.AWAKE } }
+
+    /** Total AWAKE minutes recorded inside the sleep window blocks. */
+    fun awakeMinutes(blocks: List<DecodedPacket.SleepBlock>): Int =
+        blocks.sumOf { b -> b.samples.count { it == SleepStageSample.AWAKE } }
 
     fun estimatedWindowBounds(
         blocks: List<DecodedPacket.SleepBlock>,
@@ -72,10 +80,21 @@ object BanditSleepEngine {
             ringHintBySlot[slotKey] = b
         }
 
+        // Personal daytime awake HR baseline (from 10:00..20:00 outside overnight)
+        val daytimeHr = hrPoints
+            .filter { (ts, _) ->
+                val h = Instant.ofEpochSecond(ts).atZone(zone).hour
+                h in 10..20
+            }
+            .map { it.second }
+            .sorted()
+        val daytimeMedian = if (daytimeHr.size >= 4) daytimeHr[daytimeHr.size / 2].toDouble() else null
+
         data class SlotFeature(
             val slotSec: Long,
             val ringLocalSec: Long,
             val hrAvg: Double?,
+            val hrMax: Double?,
             val hrDelta: Double,
             val steps: Int,
             val minuteSteps: List<Int>,
@@ -89,13 +108,20 @@ object BanditSleepEngine {
             var s = firstSlot
             while (s <= lastSlot) {
                 val mid = s + SLOT_SEC / 2L
-                val localHr = hrPool.filter { it.first in (s - 600L)..(s + SLOT_SEC + 600L) }
+                // Tight local HR readings overlapping this 15m slot (±5m margin)
+                val exactHr = hrPool.filter { it.first in (s - 300L)..(s + SLOT_SEC + 300L) }
+                val localHr = if (exactHr.isNotEmpty()) exactHr else hrPool.filter { it.first in (s - 600L)..(s + SLOT_SEC + 600L) }
                 val nearestHr = if (localHr.isNotEmpty()) {
                     localHr.map { it.second }.average()
                 } else {
                     hrPool.minByOrNull { abs(it.first - mid) }
                         ?.takeIf { abs(it.first - mid) <= 1500L }
                         ?.second?.toDouble()
+                }
+                val localMax = if (exactHr.isNotEmpty()) {
+                    exactHr.maxOf { it.second }.toDouble()
+                } else {
+                    nearestHr
                 }
                 val stepBlock = stepBySlot[s]
                 val steps = stepBlock?.steps ?: 0
@@ -110,6 +136,7 @@ object BanditSleepEngine {
                     slotSec = s,
                     ringLocalSec = s + offsetSec,
                     hrAvg = nearestHr,
+                    hrMax = localMax,
                     hrDelta = delta,
                     steps = steps,
                     minuteSteps = mins,
@@ -121,8 +148,8 @@ object BanditSleepEngine {
             return out
         }
 
-        // Guided mode: User confirmed [inBed .. outOfBed] — lock those exact bounds and fill in
-        // Deep / REM / Light / Awake stages from 10m HR + 1m step motion + 0x11 hints.
+        // Guided mode: User confirmed [inBed .. outOfBed] — lock those exact bounds and classify
+        // every 15-min slot into AWAKE / DEEP / REM / LIGHT using HR arousal, steps, and 0x11 hints.
         if (confirmedWindow != null && confirmedWindow.second > confirmedWindow.first + SLOT_SEC) {
             val firstSlot = (confirmedWindow.first / SLOT_SEC) * SLOT_SEC
             val lastSlot = (((confirmedWindow.second - 1L) / SLOT_SEC) * SLOT_SEC).coerceAtLeast(firstSlot)
@@ -131,7 +158,7 @@ object BanditSleepEngine {
             if (slots.isEmpty()) return emptyList()
 
             val quietHrs = slots
-                .filter { it.steps <= 5 && it.hrAvg != null }
+                .filter { it.steps <= 3 && it.hrAvg != null }
                 .mapNotNull { it.hrAvg }
                 .sorted()
                 .ifEmpty { windowHr.map { it.second.toDouble() }.sorted() }
@@ -142,7 +169,13 @@ object BanditSleepEngine {
             val medianNightHr = if (quietHrs.isNotEmpty()) {
                 quietHrs[quietHrs.size / 2]
             } else 62.0
-            val sleepHrCeiling = (p25Hr + 10.0).coerceAtLeast(medianNightHr + 4.0)
+
+            // Awake HR ceiling: sensitive enough to catch lying awake in bed / phone checking
+            val awakeHrCeiling = if (daytimeMedian != null && daytimeMedian > p25Hr + 6.0) {
+                minOf(daytimeMedian - 3.0, p25Hr + 9.0).coerceAtLeast(medianNightHr + 4.5)
+            } else {
+                (p25Hr + 9.0).coerceAtLeast(medianNightHr + 5.0)
+            }
 
             val deepThreshold = p25Hr + 2.5
             val remFloor = p25Hr + 3.5
@@ -152,27 +185,40 @@ object BanditSleepEngine {
 
             val outBlocks = mutableListOf<DecodedPacket.SleepBlock>()
             slots.forEachIndexed { idx, f ->
-                val isBoundary = idx == 0 || idx == slots.lastIndex
                 val relPos = idx.toFloat() / totalSpanSlots.toFloat()
                 val minutesFromStart = idx * 15
+                val hr = f.hrAvg ?: medianNightHr
+                val hrPeak = f.hrMax ?: hr
+                val activeMinutes = f.minuteSteps.count { it >= 2 }
+                val ringAwakeCount = f.ringHint?.samples?.count { it == SleepStageSample.AWAKE } ?: 0
+                val ringDeepCount = f.ringHint?.samples?.count { it == SleepStageSample.DEEP } ?: 0
 
-                // Clear mid-night walking / out-of-bed awake gap (never drop first/last boundary so Bed/Wake stay locked)
-                if (!isBoundary && f.steps >= 20) {
+                val isAwakeSlot =
+                    // 1. Getting up / walking around or multiple active minutes in this 15m slot
+                    f.steps >= 6 || activeMinutes >= 2 ||
+                    // 2. Restless movement combined with an HR bump
+                    (f.steps >= 2 && f.hrAvg != null && (hr >= medianNightHr + 3.0 || f.hrDelta >= 4.0)) ||
+                    // 3. Lying awake in bed (sympathetic HR elevation or sharp arousal spike even with 0 steps)
+                    (f.hrAvg != null && (
+                        hr >= awakeHrCeiling ||
+                            (f.hrDelta >= 6.0 && hr >= medianNightHr + 4.0) ||
+                            (hrPeak >= awakeHrCeiling + 2.0 && hr >= medianNightHr + 3.5)
+                    )) ||
+                    // 4. Ring 0x11 accelerometer flagged majority of this slot AWAKE (and HR isn't deep-sleep low)
+                    (ringAwakeCount >= 7 && (f.hrAvg == null || hr >= p25Hr + 2.5))
+
+                if (isAwakeSlot) {
+                    outBlocks += DecodedPacket.SleepBlock(f.ringLocalSec, List(15) { SleepStageSample.AWAKE })
                     return@forEachIndexed
                 }
 
-                val hr = f.hrAvg ?: medianNightHr
-                val ringDeepCount = f.ringHint?.samples?.count { it == SleepStageSample.DEEP } ?: 0
-
                 val dominantStage = when {
-                    !isBoundary && (f.steps >= 10 || (f.hrAvg != null && hr >= sleepHrCeiling + 6.0 && f.steps >= 3)) ->
-                        SleepStageSample.AWAKE
                     f.steps <= 1 && (
                         (f.hrAvg != null && hr <= deepThreshold && f.hrDelta <= 3.5) ||
                             (ringDeepCount >= 8 && hr <= medianNightHr + 1.5 && relPos <= 0.72f) ||
                             (f.hrAvg == null && relPos in 0.12f..0.48f && (idx % 3 == 1))
                     ) -> SleepStageSample.DEEP
-                    f.steps <= 2 && minutesFromStart >= 60 && remAssigned < maxRemSlots && (
+                    f.steps <= 1 && minutesFromStart >= 60 && remAssigned < maxRemSlots && (
                         (f.hrAvg != null && hr >= remFloor && f.hrDelta >= 2.2) ||
                             (relPos >= 0.42f && ((minutesFromStart % 90) in 60..89) && (f.hrAvg == null || hr >= p25Hr + 1.5))
                     ) -> {
@@ -184,7 +230,9 @@ object BanditSleepEngine {
 
                 val samples = (0 until 15).map { m ->
                     val mSteps = f.minuteSteps.getOrNull(m) ?: 0
-                    if (mSteps >= 4) SleepStageSample.AWAKE else dominantStage
+                    val ringSaysAwakeMin = f.ringHint?.samples?.getOrNull(m) == SleepStageSample.AWAKE &&
+                        (f.hrAvg == null || hr >= p25Hr + 3.0)
+                    if (mSteps >= 2 || ringSaysAwakeMin) SleepStageSample.AWAKE else dominantStage
                 }
                 outBlocks += DecodedPacket.SleepBlock(f.ringLocalSec, samples)
             }
@@ -202,16 +250,6 @@ object BanditSleepEngine {
         if (overnightHr.size < 4 || winEnd <= winStart + SLOT_SEC * 2) {
             return JRingProtocol.overnightSleepBlocksForDate(ringSleepBlocks, targetDate, zone)
         }
-
-        // Compute personal daytime awake HR baseline (from outside the overnight window)
-        val daytimeHr = hrPoints
-            .filter { (ts, _) ->
-                val h = Instant.ofEpochSecond(ts).atZone(zone).hour
-                h in 10..20
-            }
-            .map { it.second }
-            .sorted()
-        val daytimeMedian = if (daytimeHr.size >= 4) daytimeHr[daytimeHr.size / 2].toDouble() else null
 
         // Build 15-minute candidate grid across [winStart, winEnd)
         val firstSlot = (winStart / SLOT_SEC) * SLOT_SEC
@@ -261,7 +299,7 @@ object BanditSleepEngine {
             } else {
                 val veryStill = f.steps <= 3
                 val calmHr = hr <= sleepHrCeiling
-                (veryStill && calmHr) || (ringSaysAsleep && f.steps <= 10 && hr <= sleepHrCeiling + 4.0)
+                (veryStill && calmHr) || (ringSaysAsleep && f.steps <= 6 && hr <= sleepHrCeiling + 3.0)
             }
         }
 
@@ -332,16 +370,19 @@ object BanditSleepEngine {
             val relPos = (idx - mainRange.first).toFloat() / totalSpanSlots.toFloat()
             val minutesFromStart = (idx - mainRange.first) * 15
 
-            // Awake gap inside the merged night (e.g. woke up early, walked around, went back to sleep)
+            // Explicit AWAKE block for awake gaps inside the merged night
             if (!isAsleepSlot[idx]) {
+                outBlocks += DecodedPacket.SleepBlock(f.ringLocalSec, List(15) { SleepStageSample.AWAKE })
                 continue
             }
 
             val hr = f.hrAvg ?: medianNightHr
             val ringDeepCount = f.ringHint?.samples?.count { it == SleepStageSample.DEEP } ?: 0
+            val ringAwakeCount = f.ringHint?.samples?.count { it == SleepStageSample.AWAKE } ?: 0
 
             val dominantStage = when {
-                f.steps >= 5 || hr >= sleepHrCeiling + 5.0 -> SleepStageSample.AWAKE
+                f.steps >= 5 || hr >= sleepHrCeiling + 4.0 || (ringAwakeCount >= 8 && hr >= p25Hr + 2.5) ->
+                    SleepStageSample.AWAKE
                 // Deep sleep: lowest HR quartile + steady HR (or corroborated by ring DEEP in first 65% of night)
                 f.steps == 0 && (
                     (hr <= deepThreshold && f.hrDelta <= 3.5) ||
@@ -358,10 +399,11 @@ object BanditSleepEngine {
                 else -> SleepStageSample.LIGHT
             }
 
-            // Build 15 1-minute samples, marking any individual active minutes as AWAKE using minuteSteps
+            // Build 15 1-minute samples, marking individual active or ring-awake minutes as AWAKE
             val samples = (0 until 15).map { m ->
                 val mSteps = f.minuteSteps.getOrNull(m) ?: 0
-                if (mSteps >= 3) SleepStageSample.AWAKE else dominantStage
+                val ringSaysAwakeMin = f.ringHint?.samples?.getOrNull(m) == SleepStageSample.AWAKE && hr >= p25Hr + 3.0
+                if (mSteps >= 2 || ringSaysAwakeMin) SleepStageSample.AWAKE else dominantStage
             }
             outBlocks += DecodedPacket.SleepBlock(f.ringLocalSec, samples)
         }

@@ -596,7 +596,8 @@ fun SleepDetailPopout(
     }
     var draftBedSec by remember(confirmedWindow, estBounds) { mutableStateOf(defaultBedSec) }
     var draftWakeSec by remember(confirmedWindow, estBounds) { mutableStateOf(defaultWakeSec) }
-    val totalMin = if (isToday) overnightBlocks.size * 15 else selectedPoint.sleepMinutes
+    val totalMin = if (isToday) BanditSleepEngine.asleepMinutes(overnightBlocks) else selectedPoint.sleepMinutes
+    val awakeMin = if (isToday) BanditSleepEngine.awakeMinutes(overnightBlocks) else 0
     val deepMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
     val lightMin = (totalMin - deepMin - remMin).coerceAtLeast(0)
@@ -668,10 +669,14 @@ fun SleepDetailPopout(
                 )
             }
 
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val spanTotalMin = (totalMin + awakeMin).coerceAtLeast(1)
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StageStatTile("Deep", "${deepMin}m", "${(deepMin * 100 / totalMin)}%", Color(0xFF6366F1), Modifier.weight(1f).fillMaxHeight())
                 StageStatTile("~REM", "${remMin}m", "${(remMin * 100 / totalMin)}%", Color(0xFF38BDF8), Modifier.weight(1f).fillMaxHeight())
                 StageStatTile("Light", "${lightMin}m", "${(lightMin * 100 / totalMin)}%", Color(0xFFA5B4FC), Modifier.weight(1f).fillMaxHeight())
+                if (isToday) {
+                    StageStatTile("Awake", "${awakeMin}m", "${(awakeMin * 100 / spanTotalMin)}%", c.accentActivity, Modifier.weight(1f).fillMaxHeight())
+                }
             }
 
             if (isToday && blockStages.isNotEmpty()) {
@@ -2044,7 +2049,7 @@ fun SleepDebtDetailPopout(
                 val d = runCatching { LocalDate.parse(pt.dateIso) }.getOrNull()
                 Triple(d?.format(dayFmt)?.uppercase() ?: pt.dateIso, d?.format(shortFmt)?.uppercase() ?: pt.dateIso.takeLast(2), pt.sleepMinutes)
             }
-        val todayMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()).size * 15
+        val todayMin = BanditSleepEngine.asleepMinutes(BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()))
         if (todayMin > 0) {
             past + Triple("LAST NIGHT", "NOW", todayMin)
         } else past

@@ -65,7 +65,7 @@ object BanditWidgetRenderer {
             BanditPreferences.parseCachedHrTimed(s.cachedHrTimedCsv)
         }
         val overnight = BanditSleepEngine.resolveOvernightSleep(blocks, stepBlocks, hrTimed, LocalDate.now(), ZoneId.systemDefault(), s.confirmedSleepWindowFor(LocalDate.now()))
-        val sleepMin = overnight.size * 15
+        val sleepMin = BanditSleepEngine.asleepMinutes(overnight)
 
         val hr = live?.heartRateBpm ?: s.cachedHr
         val rhr = live?.restingHeartRateBpm ?: s.cachedRhr
