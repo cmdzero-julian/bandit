@@ -57,7 +57,8 @@ data class HealthSyncOptions(
     val profileWeightKg: Int = 75,
     val profileHeightCm: Int = 175,
     val profileSex: String = "M",
-    val calibratedStrideMeters: Float = 0f
+    val calibratedStrideMeters: Float = 0f,
+    val confirmedSleepWindow: Pair<Long, Long>? = null
 )
 
 data class HealthSyncResult(
@@ -669,7 +670,8 @@ class HealthConnectManager(private val context: Context) {
                 stepBlocks = data.stepBlocks,
                 storedHrTimed = data.storedHrTimed,
                 targetDate = today,
-                zone = zone
+                zone = zone,
+                confirmedWindow = options.confirmedSleepWindow
             ).ifEmpty {
                 SleepRemEstimator.enrichWithEstimatedRem(data.sleepBlocks, data.storedHrTimed)
             }

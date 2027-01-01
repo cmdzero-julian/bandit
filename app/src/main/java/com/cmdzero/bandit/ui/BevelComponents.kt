@@ -267,13 +267,19 @@ fun BevelHeroTrioCard(
     recovery: RecoveryBreakdown,
     overrideSleepMinutes: Int? = null,
     overrideSteps: Int? = null,
+    confirmedSleepWindow: Pair<Long, Long>? = null,
     onOpenStrain: () -> Unit,
     onOpenRecovery: () -> Unit,
     onOpenSleep: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val resolvedSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) {
-        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed)
+    val resolvedSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, confirmedSleepWindow) {
+        BanditSleepEngine.resolveOvernightSleep(
+            ringSleepBlocks = live.sleepBlocks,
+            stepBlocks = live.stepBlocks,
+            storedHrTimed = live.storedHrTimed,
+            confirmedWindow = confirmedSleepWindow
+        )
     }
     val sleepMin = overrideSleepMinutes ?: (resolvedSleepBlocks.size * 15)
     val steps = overrideSteps ?: live.steps

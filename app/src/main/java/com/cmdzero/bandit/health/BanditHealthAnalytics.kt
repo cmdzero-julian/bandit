@@ -94,7 +94,7 @@ object BanditHealthAnalytics {
         val today = LocalDate.now(zone)
         val cardio = computeCardio(live, settings, recovery, trends, today, zone, todayWorkouts)
         val cadence = computeCadence(live, today, zone)
-        val sleepDepth = computeSleepDepth(live, trends, today, zone)
+        val sleepDepth = computeSleepDepth(live, trends, today, zone, settings.confirmedSleepWindowFor(today))
         val stress = computeStationaryStress(live, recovery, today, zone)
         val baseline = computeBaselineMonitor(live, recovery, sleepDepth, trends)
         return FullHealthAnalytics(cardio, cadence, sleepDepth, stress, baseline)
@@ -242,9 +242,10 @@ object BanditHealthAnalytics {
         live: RingLiveData,
         trends: List<DailyTrendPoint>,
         today: LocalDate,
-        zone: ZoneId
+        zone: ZoneId,
+        confirmedWindow: Pair<Long, Long>? = null
     ): SleepDepthAnalytics {
-        val sortedBlocks = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, today, zone)
+        val sortedBlocks = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, today, zone, confirmedWindow)
         var efficiency: Int? = null
         var waso = 0
         var bedLabel: String? = null

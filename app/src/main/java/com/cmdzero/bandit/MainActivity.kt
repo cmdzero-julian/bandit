@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
+import com.cmdzero.bandit.health.BatteryNotifier
 import com.cmdzero.bandit.ui.BanditApp
 import com.cmdzero.bandit.ui.BanditViewModel
 import com.cmdzero.bandit.ui.theme.BanditTheme
@@ -64,6 +65,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         hasBlePermissions = checkBlePermissions()
         isBatteryUnrestricted = checkBatteryUnrestricted()
+        if (intent?.getBooleanExtra(BatteryNotifier.EXTRA_OPEN_SLEEP_CONFIRM, false) == true) {
+            viewModel.requestOpenSleepConfirm()
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsState()
@@ -132,6 +136,14 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(BatteryNotifier.EXTRA_OPEN_SLEEP_CONFIRM, false)) {
+            viewModel.requestOpenSleepConfirm()
         }
     }
 

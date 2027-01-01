@@ -115,8 +115,17 @@ data class BanditSettings(
     val profileSex: String = "M",
     val calibratedStrideMeters: Float = 0f,
     val strideCalibrationSamples: Int = 0,
-    val strideCalibrationLabel: String = ""
+    val strideCalibrationLabel: String = "",
+    val confirmedSleepDate: String = "",
+    val confirmedSleepStartEpoch: Long = 0L,
+    val confirmedSleepEndEpoch: Long = 0L
 ) {
+    fun confirmedSleepWindowFor(targetDate: java.time.LocalDate = java.time.LocalDate.now()): Pair<Long, Long>? {
+        if (confirmedSleepDate != targetDate.toString()) return null
+        if (confirmedSleepStartEpoch <= 0L || confirmedSleepEndEpoch <= confirmedSleepStartEpoch) return null
+        return confirmedSleepStartEpoch to confirmedSleepEndEpoch
+    }
+
     fun effectiveDistanceMeters(steps: Int, ringDistanceMeters: Int): Int {
         if (calibratedStrideMeters in 0.45f..1.45f && steps > 0) {
             return kotlin.math.round(steps * calibratedStrideMeters).toInt()
@@ -203,6 +212,9 @@ class BanditPreferences(private val context: Context) {
         val CALIBRATED_STRIDE_M = floatPreferencesKey("calibrated_stride_m")
         val STRIDE_CAL_SAMPLES = intPreferencesKey("stride_cal_samples")
         val STRIDE_CAL_LABEL = stringPreferencesKey("stride_cal_label")
+        val CONFIRMED_SLEEP_DATE = stringPreferencesKey("confirmed_sleep_date")
+        val CONFIRMED_SLEEP_START_EPOCH = longPreferencesKey("confirmed_sleep_start_epoch")
+        val CONFIRMED_SLEEP_END_EPOCH = longPreferencesKey("confirmed_sleep_end_epoch")
     }
 
     val settingsFlow: Flow<BanditSettings> = context.dataStore.data.map { p ->
@@ -277,7 +289,10 @@ class BanditPreferences(private val context: Context) {
             profileSex = p[Keys.PROFILE_SEX] ?: "M",
             calibratedStrideMeters = p[Keys.CALIBRATED_STRIDE_M] ?: 0f,
             strideCalibrationSamples = p[Keys.STRIDE_CAL_SAMPLES] ?: 0,
-            strideCalibrationLabel = p[Keys.STRIDE_CAL_LABEL] ?: ""
+            strideCalibrationLabel = p[Keys.STRIDE_CAL_LABEL] ?: "",
+            confirmedSleepDate = p[Keys.CONFIRMED_SLEEP_DATE] ?: "",
+            confirmedSleepStartEpoch = p[Keys.CONFIRMED_SLEEP_START_EPOCH] ?: 0L,
+            confirmedSleepEndEpoch = p[Keys.CONFIRMED_SLEEP_END_EPOCH] ?: 0L
         )
     }
 
@@ -397,6 +412,22 @@ class BanditPreferences(private val context: Context) {
 
     suspend fun setLastMorningBriefDate(dateIso: String) {
         context.dataStore.edit { it[Keys.LAST_MORNING_BRIEF_DATE] = dateIso }
+    }
+
+    suspend fun setConfirmedSleepWindow(dateIso: String, startEpochSec: Long, endEpochSec: Long) {
+        context.dataStore.edit {
+            it[Keys.CONFIRMED_SLEEP_DATE] = dateIso
+            it[Keys.CONFIRMED_SLEEP_START_EPOCH] = startEpochSec
+            it[Keys.CONFIRMED_SLEEP_END_EPOCH] = endEpochSec
+        }
+    }
+
+    suspend fun clearConfirmedSleepWindow() {
+        context.dataStore.edit {
+            it.remove(Keys.CONFIRMED_SLEEP_DATE)
+            it.remove(Keys.CONFIRMED_SLEEP_START_EPOCH)
+            it.remove(Keys.CONFIRMED_SLEEP_END_EPOCH)
+        }
     }
 
     suspend fun setLastMissedSyncAlertDate(dateIso: String) {

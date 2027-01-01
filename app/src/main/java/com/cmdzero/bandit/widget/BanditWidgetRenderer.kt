@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.widget
 
+import java.time.ZoneId
 import com.cmdzero.bandit.health.BanditSleepEngine
 import android.content.Context
 import android.content.res.Configuration
@@ -63,7 +64,7 @@ object BanditWidgetRenderer {
         } else {
             BanditPreferences.parseCachedHrTimed(s.cachedHrTimedCsv)
         }
-        val overnight = BanditSleepEngine.resolveOvernightSleep(blocks, stepBlocks, hrTimed)
+        val overnight = BanditSleepEngine.resolveOvernightSleep(blocks, stepBlocks, hrTimed, LocalDate.now(), ZoneId.systemDefault(), s.confirmedSleepWindowFor(LocalDate.now()))
         val sleepMin = overnight.size * 15
 
         val hr = live?.heartRateBpm ?: s.cachedHr
@@ -235,9 +236,27 @@ object BanditWidgetRenderer {
     ) {
         val rows = glyph.size
         val cols = glyph.firstOrNull()?.length ?: return
+        var minR = rows
+        var maxR = -1
+        var minC = cols
+        var maxC = -1
+        for (r in 0 until rows) {
+            val rowStr = glyph[r]
+            for (c in 0 until cols) {
+                if (rowStr[c] == '#') {
+                    if (r < minR) minR = r
+                    if (r > maxR) maxR = r
+                    if (c < minC) minC = c
+                    if (c > maxC) maxC = c
+                }
+            }
+        }
+        if (maxR < minR || maxC < minC) return
+        val usedRows = maxR - minR + 1
+        val usedCols = maxC - minC + 1
         val step = dotSize + gap
-        val totalW = cols * step - gap
-        val totalH = rows * step - gap
+        val totalW = usedCols * step - gap
+        val totalH = usedRows * step - gap
         val startX = centerX - totalW / 2f
         val startY = centerY - totalH / 2f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -245,12 +264,12 @@ object BanditWidgetRenderer {
             style = Paint.Style.FILL
         }
         val corner = dotSize * 0.22f
-        for (r in 0 until rows) {
+        for (r in minR..maxR) {
             val rowStr = glyph[r]
-            for (c in 0 until cols) {
+            for (c in minC..maxC) {
                 if (rowStr[c] == '#') {
-                    val x = startX + c * step
-                    val y = startY + r * step
+                    val x = startX + (c - minC) * step
+                    val y = startY + (r - minR) * step
                     canvas.drawRoundRect(RectF(x, y, x + dotSize, y + dotSize), corner, corner, paint)
                 }
             }
@@ -258,13 +277,10 @@ object BanditWidgetRenderer {
     }
 
     private fun drawCardBackground(canvas: Canvas, w: Float, h: Float, dp: Float, p: Palette, radiusDp: Float = 26f) {
-        val pad = 1f * dp
-        val rect = RectF(pad, pad, w - pad, h - pad)
+        val rect = RectF(0f, 0f, w, h)
         val r = radiusDp * dp
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.bgCard; style = Paint.Style.FILL }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; style = Paint.Style.STROKE; strokeWidth = 0.9f * dp }
         canvas.drawRoundRect(rect, r, r, fill)
-        canvas.drawRoundRect(rect, r, r, stroke)
     }
 
     private fun formatCompactSteps(steps: Int): String = when {
@@ -297,7 +313,7 @@ object BanditWidgetRenderer {
         drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 26f)
 
         val padX = 20f * dp
-        val topCenterY = h * 0.29f
+        val topCenterY = h * 0.26f
 
         // Hero dot-matrix Ring glyph on top-left
         val heroDot = (2.7f * dp).coerceAtMost(h * 0.022f)
@@ -325,8 +341,9 @@ object BanditWidgetRenderer {
         }
         val hrSub = snap.hrBpm?.let { "♥ $it" } ?: "♥ —"
         val stpSub = "▲ ${formatCompactSteps(snap.steps)}"
-        canvas.drawText(hrSub, subX, topCenterY - 4f * dp, subPaint)
-        canvas.drawText(stpSub, subX, topCenterY + 10f * dp, subPaint)
+        val subMid = -(subPaint.descent() + subPaint.ascent()) / 2f
+        canvas.drawText(hrSub, subX, topCenterY - 6.5f * dp + subMid, subPaint)
+        canvas.drawText(stpSub, subX, topCenterY + 6.5f * dp + subMid, subPaint)
 
         // Right-aligned title & battery (like "Tootgarook / Overcast")
         val titleRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -341,9 +358,11 @@ object BanditWidgetRenderer {
             typeface = fonts.regular
             textAlign = Paint.Align.RIGHT
         }
-        canvas.drawText("Bandit", w - padX, topCenterY - 3f * dp, titleRightPaint)
+        val titleMid = -(titleRightPaint.descent() + titleRightPaint.ascent()) / 2f
+        val subRightMid = -(subRightPaint.descent() + subRightPaint.ascent()) / 2f
+        canvas.drawText("Bandit", w - padX, topCenterY - 7f * dp + titleMid, titleRightPaint)
         val batText = snap.batteryPct?.let { "Ring $it%" } ?: if (snap.connected) "Connected" else "Offline"
-        canvas.drawText(batText, w - padX, topCenterY + 12f * dp, subRightPaint)
+        canvas.drawText(batText, w - padX, topCenterY + 8f * dp + subRightMid, subRightPaint)
 
         // Bottom 4 airy centered columns (exact rhythm of THU FRI SAT SUN)
         data class ColItem(val label: String, val glyph: Array<String>, val primary: String, val secondary: String)
@@ -356,10 +375,10 @@ object BanditWidgetRenderer {
         )
 
         val colW = (w - padX * 2f) / cols.size
-        val labelY = h * 0.57f
-        val iconY = h * 0.69f
-        val priY = h * 0.83f
-        val secY = h * 0.93f
+        val labelY = h * 0.52f
+        val iconY = h * 0.645f
+        val priY = h * 0.79f
+        val secY = h * 0.90f
 
         val colLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = p.inkMuted
@@ -409,8 +428,8 @@ object BanditWidgetRenderer {
 
         drawCardBackground(canvas, w.toFloat(), h.toFloat(), dp, p, 26f)
 
-        val padX = 16f * dp
-        val topY = h * 0.27f
+        val padX = 14f * dp
+        val topY = h * 0.24f
 
         // Top-left: Dot-matrix Heart + large Light HR figure
         val heroDot = (2.15f * dp).coerceAtMost(w * 0.014f)
@@ -441,12 +460,15 @@ object BanditWidgetRenderer {
             typeface = fonts.regular
             textAlign = Paint.Align.RIGHT
         }
-        canvas.drawText("Bandit", w - padX, topY - 3f * dp, titleRightPaint)
+        val titleMid = -(titleRightPaint.descent() + titleRightPaint.ascent()) / 2f
+        val subMid = -(subRightPaint.descent() + subRightPaint.ascent()) / 2f
+        val batCenterY = topY + 7.5f * dp
+        canvas.drawText("Bandit", w - padX, topY - 6.5f * dp + titleMid, titleRightPaint)
         val batText = snap.batteryPct?.let { "$it%" } ?: "—"
-        canvas.drawText(batText, w - padX, topY + 11f * dp, subRightPaint)
+        canvas.drawText(batText, w - padX, batCenterY + subMid, subRightPaint)
         if (snap.connected) {
             val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.liveDot }
-            canvas.drawCircle(w - padX - subRightPaint.measureText(batText) - 5.5f * dp, topY + 7.5f * dp, 2.4f * dp, dotP)
+            canvas.drawCircle(w - padX - subRightPaint.measureText(batText) - 5.5f * dp, batCenterY, 2.3f * dp, dotP)
         }
 
         // Bottom 3 airy centered columns (SLEEP · REC · STEPS)
@@ -458,10 +480,10 @@ object BanditWidgetRenderer {
         )
 
         val colW = (w - padX * 2f) / cols.size
-        val labelY = h * 0.56f
-        val iconY = h * 0.68f
-        val priY = h * 0.82f
-        val secY = h * 0.92f
+        val labelY = h * 0.51f
+        val iconY = h * 0.64f
+        val priY = h * 0.785f
+        val secY = h * 0.895f
 
         val colLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = p.inkMuted
@@ -533,7 +555,8 @@ object BanditWidgetRenderer {
         val slpStr = formatSleepShort(snap.sleepMinutes)
         val stpStr = formatCompactSteps(snap.steps)
         val batStr = snap.batteryPct?.let { "$it%" } ?: "—"
-        canvas.drawText("HR $hrStr · SLP $slpStr · STP $stpStr · $batStr", w - padX, rowY + 3f * dp, rightPaint)
+        val rightBaseline = rowY - (rightPaint.descent() + rightPaint.ascent()) / 2f
+        canvas.drawText("HR $hrStr · SLP $slpStr · STP $stpStr · $batStr", w - padX, rightBaseline, rightPaint)
 
         // Subtle monochrome dot-matrix step progress strip at bottom
         val barTop = h * 0.72f

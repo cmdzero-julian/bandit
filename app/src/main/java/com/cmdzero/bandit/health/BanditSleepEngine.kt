@@ -18,6 +18,9 @@ import kotlin.math.roundToInt
  *     and trims bedtime/wake-up boundaries cleanly.
  *  3. Ring 0x11 sleep blocks — used as a secondary corroborating hint (never allowed to cut
  *     off sleep early after a wake-up/back-to-sleep event).
+ *  4. Optional user-confirmed [inBed .. outOfBed] window — when confirmed in the morning,
+ *     Bandit locks those exact bounds and fills every 15-min slot inside with Deep / Light /
+ *     REM / Awake stages from HR + 1-min step motion + 0x11 hints.
  *
  * Outputs standard 15-minute DecodedPacket.SleepBlock lists so Home, Sleep Popout, Recovery,
  * Widgets, and Health Connect / Google Health sync all stay 100% consistent.
@@ -26,29 +29,29 @@ object BanditSleepEngine {
 
     private const val SLOT_SEC = 900L // 15 minutes
 
+    fun estimatedWindowBounds(
+        blocks: List<DecodedPacket.SleepBlock>,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Pair<Long, Long>? {
+        if (blocks.isEmpty()) return null
+        val sorted = blocks.sortedBy { it.ringEpochSec }
+        val startSec = JRingProtocol.ringLocalEpochToInstant(sorted.first().ringEpochSec, zone).epochSecond
+        val endSec = JRingProtocol.ringLocalEpochToInstant(sorted.last().ringEpochSec, zone).epochSecond + SLOT_SEC
+        return startSec to endSec
+    }
+
     fun resolveOvernightSleep(
         ringSleepBlocks: List<DecodedPacket.SleepBlock>,
         stepBlocks: List<DecodedPacket.StepBlock>,
         storedHrTimed: List<Pair<Long, Int>>,
         targetDate: LocalDate = LocalDate.now(),
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        confirmedWindow: Pair<Long, Long>? = null
     ): List<DecodedPacket.SleepBlock> {
         val hrPoints = storedHrTimed
             .filter { it.first > 0L && it.second in 35..200 }
             .map { (ringTs, bpm) -> JRingProtocol.ringLocalEpochToInstant(ringTs, zone).epochSecond to bpm }
             .sortedBy { it.first }
-
-        // Overnight search window: 19:00 on (targetDate - 1) through 14:00 on targetDate (capped at now)
-        val winStart = targetDate.minusDays(1).atTime(20, 30).atZone(zone).toEpochSecond()
-        val nowSec = Instant.now().epochSecond
-        val winEnd = minOf(targetDate.atTime(14, 0).atZone(zone).toEpochSecond(), nowSec)
-
-        val overnightHr = hrPoints.filter { it.first in (winStart - 1800L)..(winEnd + 1800L) }
-
-        // If Auto HR was off / not enough HR signal overnight, gracefully fall back to ring 0x11 blocks
-        if (overnightHr.size < 4 || winEnd <= winStart + SLOT_SEC * 2) {
-            return JRingProtocol.overnightSleepBlocksForDate(ringSleepBlocks, targetDate, zone)
-        }
 
         // Index 15-min step blocks by real UTC epoch aligned to 15m slot
         val stepBySlot = mutableMapOf<Long, DecodedPacket.StepBlock>()
@@ -69,6 +72,137 @@ object BanditSleepEngine {
             ringHintBySlot[slotKey] = b
         }
 
+        data class SlotFeature(
+            val slotSec: Long,
+            val ringLocalSec: Long,
+            val hrAvg: Double?,
+            val hrDelta: Double,
+            val steps: Int,
+            val minuteSteps: List<Int>,
+            val ringHint: DecodedPacket.SleepBlock?,
+            val worn: Boolean
+        )
+
+        fun buildSlots(firstSlot: Long, lastSlot: Long, hrPool: List<Pair<Long, Int>>): List<SlotFeature> {
+            val out = mutableListOf<SlotFeature>()
+            var prevSlotHr: Double? = null
+            var s = firstSlot
+            while (s <= lastSlot) {
+                val mid = s + SLOT_SEC / 2L
+                val localHr = hrPool.filter { it.first in (s - 600L)..(s + SLOT_SEC + 600L) }
+                val nearestHr = if (localHr.isNotEmpty()) {
+                    localHr.map { it.second }.average()
+                } else {
+                    hrPool.minByOrNull { abs(it.first - mid) }
+                        ?.takeIf { abs(it.first - mid) <= 1500L }
+                        ?.second?.toDouble()
+                }
+                val stepBlock = stepBySlot[s]
+                val steps = stepBlock?.steps ?: 0
+                val mins = stepBlock?.minuteSteps ?: emptyList()
+                val hint = ringHintBySlot[s]
+                val worn = nearestHr != null
+                val delta = if (nearestHr != null && prevSlotHr != null) abs(nearestHr - prevSlotHr!!) else 0.0
+                if (nearestHr != null) prevSlotHr = nearestHr
+
+                val offsetSec = zone.rules.getOffset(Instant.ofEpochSecond(s)).totalSeconds.toLong()
+                out += SlotFeature(
+                    slotSec = s,
+                    ringLocalSec = s + offsetSec,
+                    hrAvg = nearestHr,
+                    hrDelta = delta,
+                    steps = steps,
+                    minuteSteps = mins,
+                    ringHint = hint,
+                    worn = worn
+                )
+                s += SLOT_SEC
+            }
+            return out
+        }
+
+        // Guided mode: User confirmed [inBed .. outOfBed] — lock those exact bounds and fill in
+        // Deep / REM / Light / Awake stages from 10m HR + 1m step motion + 0x11 hints.
+        if (confirmedWindow != null && confirmedWindow.second > confirmedWindow.first + SLOT_SEC) {
+            val firstSlot = (confirmedWindow.first / SLOT_SEC) * SLOT_SEC
+            val lastSlot = (((confirmedWindow.second - 1L) / SLOT_SEC) * SLOT_SEC).coerceAtLeast(firstSlot)
+            val windowHr = hrPoints.filter { it.first in (firstSlot - 1800L)..(lastSlot + SLOT_SEC + 1800L) }
+            val slots = buildSlots(firstSlot, lastSlot, windowHr)
+            if (slots.isEmpty()) return emptyList()
+
+            val quietHrs = slots
+                .filter { it.steps <= 5 && it.hrAvg != null }
+                .mapNotNull { it.hrAvg }
+                .sorted()
+                .ifEmpty { windowHr.map { it.second.toDouble() }.sorted() }
+
+            val p25Hr = if (quietHrs.isNotEmpty()) {
+                quietHrs[((quietHrs.size - 1) * 0.25).toInt().coerceIn(0, quietHrs.lastIndex)]
+            } else 58.0
+            val medianNightHr = if (quietHrs.isNotEmpty()) {
+                quietHrs[quietHrs.size / 2]
+            } else 62.0
+            val sleepHrCeiling = (p25Hr + 10.0).coerceAtLeast(medianNightHr + 4.0)
+
+            val deepThreshold = p25Hr + 2.5
+            val remFloor = p25Hr + 3.5
+            val totalSpanSlots = slots.size.coerceAtLeast(1)
+            val maxRemSlots = ((totalSpanSlots * 0.26).roundToInt()).coerceAtLeast(1)
+            var remAssigned = 0
+
+            val outBlocks = mutableListOf<DecodedPacket.SleepBlock>()
+            slots.forEachIndexed { idx, f ->
+                val isBoundary = idx == 0 || idx == slots.lastIndex
+                val relPos = idx.toFloat() / totalSpanSlots.toFloat()
+                val minutesFromStart = idx * 15
+
+                // Clear mid-night walking / out-of-bed awake gap (never drop first/last boundary so Bed/Wake stay locked)
+                if (!isBoundary && f.steps >= 20) {
+                    return@forEachIndexed
+                }
+
+                val hr = f.hrAvg ?: medianNightHr
+                val ringDeepCount = f.ringHint?.samples?.count { it == SleepStageSample.DEEP } ?: 0
+
+                val dominantStage = when {
+                    !isBoundary && (f.steps >= 10 || (f.hrAvg != null && hr >= sleepHrCeiling + 6.0 && f.steps >= 3)) ->
+                        SleepStageSample.AWAKE
+                    f.steps <= 1 && (
+                        (f.hrAvg != null && hr <= deepThreshold && f.hrDelta <= 3.5) ||
+                            (ringDeepCount >= 8 && hr <= medianNightHr + 1.5 && relPos <= 0.72f) ||
+                            (f.hrAvg == null && relPos in 0.12f..0.48f && (idx % 3 == 1))
+                    ) -> SleepStageSample.DEEP
+                    f.steps <= 2 && minutesFromStart >= 60 && remAssigned < maxRemSlots && (
+                        (f.hrAvg != null && hr >= remFloor && f.hrDelta >= 2.2) ||
+                            (relPos >= 0.42f && ((minutesFromStart % 90) in 60..89) && (f.hrAvg == null || hr >= p25Hr + 1.5))
+                    ) -> {
+                        remAssigned++
+                        SleepStageSample.REM
+                    }
+                    else -> SleepStageSample.LIGHT
+                }
+
+                val samples = (0 until 15).map { m ->
+                    val mSteps = f.minuteSteps.getOrNull(m) ?: 0
+                    if (mSteps >= 4) SleepStageSample.AWAKE else dominantStage
+                }
+                outBlocks += DecodedPacket.SleepBlock(f.ringLocalSec, samples)
+            }
+            return outBlocks.sortedBy { it.ringEpochSec }
+        }
+
+        // Auto-detect mode: overnight search window 20:30 on (targetDate - 1) through 14:00 on targetDate (capped at now)
+        val winStart = targetDate.minusDays(1).atTime(20, 30).atZone(zone).toEpochSecond()
+        val nowSec = Instant.now().epochSecond
+        val winEnd = minOf(targetDate.atTime(14, 0).atZone(zone).toEpochSecond(), nowSec)
+
+        val overnightHr = hrPoints.filter { it.first in (winStart - 1800L)..(winEnd + 1800L) }
+
+        // If Auto HR was off / not enough HR signal overnight, gracefully fall back to ring 0x11 blocks
+        if (overnightHr.size < 4 || winEnd <= winStart + SLOT_SEC * 2) {
+            return JRingProtocol.overnightSleepBlocksForDate(ringSleepBlocks, targetDate, zone)
+        }
+
         // Compute personal daytime awake HR baseline (from outside the overnight window)
         val daytimeHr = hrPoints
             .filter { (ts, _) ->
@@ -86,52 +220,7 @@ object BanditSleepEngine {
             return JRingProtocol.overnightSleepBlocksForDate(ringSleepBlocks, targetDate, zone)
         }
 
-        data class SlotFeature(
-            val slotSec: Long,
-            val ringLocalSec: Long,
-            val hrAvg: Double?,
-            val hrDelta: Double,
-            val steps: Int,
-            val minuteSteps: List<Int>,
-            val ringHint: DecodedPacket.SleepBlock?,
-            val worn: Boolean
-        )
-
-        val slots = mutableListOf<SlotFeature>()
-        var prevSlotHr: Double? = null
-        var s = firstSlot
-        while (s <= lastSlot) {
-            val mid = s + SLOT_SEC / 2L
-            // HR readings within ±20 min of slot midpoint prove the ring is worn on-finger
-            val localHr = overnightHr.filter { it.first in (s - 600L)..(s + SLOT_SEC + 600L) }
-            val nearestHr = if (localHr.isNotEmpty()) {
-                localHr.map { it.second }.average()
-            } else {
-                overnightHr.minByOrNull { abs(it.first - mid) }
-                    ?.takeIf { abs(it.first - mid) <= 1500L } // within 25 min
-                    ?.second?.toDouble()
-            }
-            val stepBlock = stepBySlot[s]
-            val steps = stepBlock?.steps ?: 0
-            val mins = stepBlock?.minuteSteps ?: emptyList()
-            val hint = ringHintBySlot[s]
-            val worn = nearestHr != null
-            val delta = if (nearestHr != null && prevSlotHr != null) abs(nearestHr - prevSlotHr!!) else 0.0
-            if (nearestHr != null) prevSlotHr = nearestHr
-
-            val offsetSec = zone.rules.getOffset(Instant.ofEpochSecond(s)).totalSeconds.toLong()
-            slots += SlotFeature(
-                slotSec = s,
-                ringLocalSec = s + offsetSec,
-                hrAvg = nearestHr,
-                hrDelta = delta,
-                steps = steps,
-                minuteSteps = mins,
-                ringHint = hint,
-                worn = worn
-            )
-            s += SLOT_SEC
-        }
+        val slots = buildSlots(firstSlot, lastSlot, overnightHr)
 
         // Estimate overnight quiet/nadir HR from still, worn slots between 21:00 and 10:30
         val quietHrs = slots
@@ -157,14 +246,14 @@ object BanditSleepEngine {
         }
 
         // Classify each 15-minute slot as asleep candidate vs awake.
-        // Before 23:30 (evening couch/TV hours), require stricter zero-movement + deeper HR dip (or ring 0x11 confirmation)
-        // so sitting still watching TV never pulls bedtime hours too early.
+        // Before midnight (20:30–23:59), require stricter zero-movement + deeper HR dip (or ring 0x11 confirmation)
+        // so sitting still watching TV or scrolling never pulls bedtime hours too early.
         val isAsleepSlot = BooleanArray(slots.size) { idx ->
             val f = slots[idx]
             if (!f.worn) return@BooleanArray false
             val hr = f.hrAvg ?: return@BooleanArray false
             val localHour = Instant.ofEpochSecond(f.slotSec).atZone(zone).hour
-            val isEvening = localHour in 20..22
+            val isEvening = localHour in 20..23
             val ringSaysAsleep = f.ringHint != null &&
                 f.ringHint.samples.count { it != SleepStageSample.AWAKE } >= 8
             if (isEvening) {
@@ -199,9 +288,9 @@ object BanditSleepEngine {
         }
 
         // Asymmetric gap merging:
-        // - Evening/bedtime side (gap starts before 03:00): only bridge tiny <= 30m gaps (2 slots) so
+        // - Evening/bedtime side (gap starts before 04:00): only bridge tiny <= 30m gaps (2 slots) so
         //   evening couch-sitting never merges into your actual bedtime hours later.
-        // - Morning side (gap starts >= 03:00): bridge up to 3.5h (14 slots) so waking up early and
+        // - Morning side (gap starts 04:00–12:59): bridge up to 3.5h (14 slots) so waking up early and
         //   going back to sleep stays stitched into one continuous night.
         val mergedRanges = mutableListOf<IntRange>()
         for (ep in episodes) {
@@ -245,9 +334,6 @@ object BanditSleepEngine {
 
             // Awake gap inside the merged night (e.g. woke up early, walked around, went back to sleep)
             if (!isAsleepSlot[idx]) {
-                // Skip emitting a SleepBlock for the awake gap — HealthConnectManager, Analytics, and
-                // SleepDetailPopout automatically treat missing blocks between sleep chunks as explicit
-                // AWAKE (WASO) without inflating total asleep minutes!
                 continue
             }
 

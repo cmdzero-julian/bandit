@@ -27,6 +27,7 @@ object BatteryNotifier {
 
     const val LOW_THRESHOLD_PCT = 20
     const val RESET_THRESHOLD_PCT = 25
+    const val EXTRA_OPEN_SLEEP_CONFIRM = "extra_open_sleep_confirm"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -71,19 +72,30 @@ object BatteryNotifier {
         return true
     }
 
-    private fun openAppIntent(context: Context): PendingIntent {
+    private fun openAppIntent(context: Context, openSleepConfirm: Boolean = false): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (openSleepConfirm) {
+                putExtra(EXTRA_OPEN_SLEEP_CONFIRM, true)
+            }
         }
         return PendingIntent.getActivity(
             context,
-            0,
+            if (openSleepConfirm) NOTIF_ID_MORNING else 0,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
-    private fun post(context: Context, channelId: String, notifId: Int, title: String, body: String, priority: Int = NotificationCompat.PRIORITY_DEFAULT) {
+    private fun post(
+        context: Context,
+        channelId: String,
+        notifId: Int,
+        title: String,
+        body: String,
+        priority: Int = NotificationCompat.PRIORITY_DEFAULT,
+        openSleepConfirm: Boolean = false
+    ) {
         if (!canNotify(context)) return
         ensureChannel(context)
         val notification = NotificationCompat.Builder(context, channelId)
@@ -91,7 +103,7 @@ object BatteryNotifier {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(openAppIntent(context))
+            .setContentIntent(openAppIntent(context, openSleepConfirm))
             .setPriority(priority)
             .setAutoCancel(true)
             .build()
@@ -132,16 +144,36 @@ object BatteryNotifier {
         )
     }
 
-    fun sendMorningBrief(context: Context, sleepMinutes: Int, deepPct: Int, rhrBpm: Int?) {
+    fun sendMorningBrief(
+        context: Context,
+        sleepMinutes: Int,
+        deepPct: Int,
+        rhrBpm: Int?,
+        bedLabel: String? = null,
+        wakeLabel: String? = null,
+        needsConfirm: Boolean = false
+    ) {
         val h = sleepMinutes / 60
         val m = sleepMinutes % 60
         val rhrPart = rhrBpm?.let { " · RHR $it bpm" } ?: ""
+        val windowPart = if (bedLabel != null && wakeLabel != null) "$bedLabel → $wakeLabel" else "${h}h ${m}m"
+        val title = if (needsConfirm) {
+            "Confirm sleep · $windowPart (${h}h ${m}m)"
+        } else {
+            "Morning Brief · ${h}h ${m}m sleep"
+        }
+        val body = if (needsConfirm) {
+            "Tap to confirm or adjust your in-bed and wake times — Bandit will fill in Deep, REM & Light stages$rhrPart."
+        } else {
+            "Deep sleep $deepPct%$rhrPart. Overnight data synced to Google Health."
+        }
         post(
             context = context,
             channelId = CHANNEL_INSIGHTS,
             notifId = NOTIF_ID_MORNING,
-            title = "Morning Brief · ${h}h ${m}m sleep",
-            body = "Deep sleep $deepPct%$rhrPart. Overnight data synced to Google Health."
+            title = title,
+            body = body,
+            openSleepConfirm = needsConfirm
         )
     }
 

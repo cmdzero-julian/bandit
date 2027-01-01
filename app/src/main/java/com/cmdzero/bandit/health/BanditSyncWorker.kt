@@ -162,7 +162,8 @@ class BanditSyncWorker(
                     prefs.recordDailyRhr(todayIso, rhr)
                 }
 
-                val overnightSleep = BanditSleepEngine.resolveOvernightSleep(snap.sleepBlocks, snap.stepBlocks, snap.storedHrTimed)
+                val confirmedWin = settings.confirmedSleepWindowFor(LocalDate.now())
+                val overnightSleep = BanditSleepEngine.resolveOvernightSleep(snap.sleepBlocks, snap.stepBlocks, snap.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), confirmedWin)
                 val sleepMin = overnightSleep.size * 15
                 if (snap.steps > 0 || sleepMin > 0 || snap.restingHeartRateBpm != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
@@ -213,7 +214,8 @@ class BanditSyncWorker(
                         profileWeightKg = settings.profileWeightKg,
                         profileHeightCm = settings.profileHeightCm,
                         profileSex = settings.profileSex,
-                        calibratedStrideMeters = settings.calibratedStrideMeters
+                        calibratedStrideMeters = settings.calibratedStrideMeters,
+                        confirmedSleepWindow = confirmedWin
                     )
                 )
                 val nowStr = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a"))
@@ -226,16 +228,30 @@ class BanditSyncWorker(
                     prefs.appendSyncHistory(nowStr, 0, "Auto failed: ${syncRes.summary}")
                 }
 
-                // Morning Sleep & Readiness Brief (05:00 - 11:30, once per day when >= 60m sleep pulled)
+                // Morning Sleep Confirmation & Brief (05:00 - 12:59, once per day when overnight sleep is estimated)
                 val hour = LocalTime.now().hour
                 if (settings.morningBriefEnabled &&
-                    hour in 5..11 &&
-                    sleepMin >= 60 &&
+                    hour in 5..12 &&
+                    sleepMin >= 45 &&
                     settings.lastMorningBriefDate != todayIso
                 ) {
+                    val zone = ZoneId.systemDefault()
+                    val hmFmt = DateTimeFormatter.ofPattern("HH:mm")
+                    val bounds = BanditSleepEngine.estimatedWindowBounds(overnightSleep, zone)
+                    val bedLabel = bounds?.first?.let { Instant.ofEpochSecond(it).atZone(zone).format(hmFmt) }
+                    val wakeLabel = bounds?.second?.let { Instant.ofEpochSecond(it).atZone(zone).format(hmFmt) }
                     val deepMin = overnightSleep.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
-                    val deepPct = ((deepMin * 100f) / sleepMin).toInt().coerceIn(0, 100)
-                    BatteryNotifier.sendMorningBrief(applicationContext, sleepMin, deepPct, snap.restingHeartRateBpm)
+                    val deepPct = if (sleepMin > 0) ((deepMin * 100f) / sleepMin).toInt().coerceIn(0, 100) else 0
+                    val needsConfirm = settings.confirmedSleepDate != todayIso
+                    BatteryNotifier.sendMorningBrief(
+                        context = applicationContext,
+                        sleepMinutes = sleepMin,
+                        deepPct = deepPct,
+                        rhrBpm = snap.restingHeartRateBpm,
+                        bedLabel = bedLabel,
+                        wakeLabel = wakeLabel,
+                        needsConfirm = needsConfirm
+                    )
                     prefs.setLastMorningBriefDate(todayIso)
                 }
                 BanditWidgetUpdater.refreshAll(applicationContext)

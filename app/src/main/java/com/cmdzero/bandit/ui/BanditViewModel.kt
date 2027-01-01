@@ -118,6 +118,17 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _openSleepConfirmEvent = MutableStateFlow(false)
+    val openSleepConfirmEvent: StateFlow<Boolean> = _openSleepConfirmEvent.asStateFlow()
+
+    fun requestOpenSleepConfirm() {
+        _openSleepConfirmEvent.value = true
+    }
+
+    fun consumeOpenSleepConfirm() {
+        _openSleepConfirmEvent.value = false
+    }
+
     private val _isPullingRing = MutableStateFlow(false)
     val isPullingRing: StateFlow<Boolean> = _isPullingRing.asStateFlow()
 
@@ -206,11 +217,14 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                         heartRateBpm = d.heartRateBpm
                     )
                 }
-                val todayIso = LocalDate.now().toString()
-                val rec = computeRecovery(d, settings.value)
-                val todaySleepBlocks = BanditSleepEngine.resolveOvernightSleep(d.sleepBlocks, d.stepBlocks, d.storedHrTimed)
-                val sleepMin = todaySleepBlocks.size * 15
+                val todayDate = LocalDate.now()
+                val todayIso = todayDate.toString()
                 val sCur = settings.value
+                val rec = computeRecovery(d, sCur)
+                val todaySleepBlocks = BanditSleepEngine.resolveOvernightSleep(
+                    d.sleepBlocks, d.stepBlocks, d.storedHrTimed, todayDate, ZoneId.systemDefault(), sCur.confirmedSleepWindowFor(todayDate)
+                )
+                val sleepMin = todaySleepBlocks.size * 15
                 if (d.steps > 0 || sleepMin > 0 || rec.rhrBpm != null || rec.readinessScore != null) {
                     val activeCals = CalorieCalculator.estimateDailyActiveCalories(
                         ringCalories = d.calories,
@@ -325,7 +339,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun computeRecovery(live: RingLiveData, s: BanditSettings): RecoveryBreakdown {
-        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed)
+        val today = LocalDate.now()
+        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(
+            live.sleepBlocks, live.stepBlocks, live.storedHrTimed, today, ZoneId.systemDefault(), s.confirmedSleepWindowFor(today)
+        )
         val totalSleepMin = overnightBlocks.size * 15
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val deepPct = if (totalSleepMin > 0) ((deepMin * 100f) / totalSleepMin).toInt() else null
@@ -584,7 +601,8 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                     profileWeightKg = s.profileWeightKg,
                     profileHeightCm = s.profileHeightCm,
                     profileSex = s.profileSex,
-                    calibratedStrideMeters = s.calibratedStrideMeters
+                    calibratedStrideMeters = s.calibratedStrideMeters,
+                    confirmedSleepWindow = s.confirmedSleepWindowFor(LocalDate.now())
                 )
             )
             _isSyncing.value = false
@@ -605,6 +623,98 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 showToast(result.summary)
             }
+        }
+    }
+
+    fun confirmSleepWindow(startEpochSec: Long, endEpochSec: Long) {
+        if (endEpochSec <= startEpochSec + 900L) {
+            showToast("Wake time must be after bedtime")
+            return
+        }
+        viewModelScope.launch {
+            val today = LocalDate.now()
+            val todayIso = today.toString()
+            val zone = ZoneId.systemDefault()
+            prefs.setConfirmedSleepWindow(todayIso, startEpochSec, endEpochSec)
+            prefs.setLastMorningBriefDate(todayIso)
+
+            val d = liveData.value
+            val s = settings.value.copy(
+                confirmedSleepDate = todayIso,
+                confirmedSleepStartEpoch = startEpochSec,
+                confirmedSleepEndEpoch = endEpochSec
+            )
+            val resolved = BanditSleepEngine.resolveOvernightSleep(
+                d.sleepBlocks, d.stepBlocks, d.storedHrTimed, today, zone, startEpochSec to endEpochSec
+            )
+            val sleepMin = resolved.size * 15
+            val deepMin = resolved.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
+            val remMin = resolved.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
+            val rec = computeRecovery(d, s)
+            val activeCals = CalorieCalculator.estimateDailyActiveCalories(
+                ringCalories = d.calories,
+                steps = d.steps,
+                storedHrTimed = d.storedHrTimed,
+                age = s.profileAge,
+                weightKg = s.profileWeightKg,
+                heightCm = s.profileHeightCm,
+                sex = s.profileSex
+            )
+            val bedZdt = Instant.ofEpochSecond(startEpochSec).atZone(zone)
+            val wakeZdt = Instant.ofEpochSecond(endEpochSec).atZone(zone)
+            val bedMinOfDay = bedZdt.hour * 60 + bedZdt.minute
+            prefs.recordDailyTrend(
+                DailyTrendPoint(
+                    dateIso = todayIso,
+                    sleepMinutes = sleepMin,
+                    readinessScore = rec.readinessScore ?: 0,
+                    rhrBpm = rec.rhrBpm ?: 0,
+                    strainScore = rec.strainScore,
+                    steps = d.steps,
+                    calories = activeCals,
+                    deepMinutes = deepMin,
+                    remMinutes = remMin,
+                    spo2Pct = d.spo2Percent ?: 0,
+                    bedtimeMinOfDay = bedMinOfDay
+                )
+            )
+            BanditWidgetUpdater.refreshAll(getApplication())
+
+            val hmFmt = DateTimeFormatter.ofPattern("HH:mm")
+            val spanLabel = "${bedZdt.format(hmFmt)} → ${wakeZdt.format(hmFmt)}"
+            val durLabel = "${sleepMin / 60}h ${sleepMin % 60}m"
+
+            if (_hcGranted.value && s.syncSleep) {
+                val res = healthConnect.syncRingData(
+                    data = d,
+                    options = HealthSyncOptions(
+                        syncHeartRate = false,
+                        syncRestingHeartRate = false,
+                        syncSpo2 = false,
+                        syncSleep = true,
+                        syncSteps = false,
+                        syncCalories = false,
+                        syncVo2Max = false,
+                        syncBloodPressure = false,
+                        syncBodyProfile = false,
+                        syncBmr = false,
+                        confirmedSleepWindow = startEpochSec to endEpochSec
+                    )
+                )
+                if (res.success && res.recordsWritten > 0) {
+                    val nowStr = LocalTime.now().format(shortTimeFmt)
+                    prefs.appendSyncHistory(nowStr, res.recordsWritten, "Sleep confirmed: $spanLabel ($durLabel)")
+                }
+            }
+            showToast("Sleep confirmed: $spanLabel ($durLabel)")
+        }
+    }
+
+    fun resetSleepWindowToAuto() {
+        viewModelScope.launch {
+            prefs.clearConfirmedSleepWindow()
+            BanditWidgetUpdater.refreshAll(getApplication())
+            showToast("Sleep window reset to auto-detect")
         }
     }
 
@@ -953,11 +1063,40 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
 
     fun buildExportJson(): String {
         val d = liveData.value
-        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(d.sleepBlocks, d.stepBlocks, d.storedHrTimed)
+        val zone = ZoneId.systemDefault()
+        val dtFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        val overnightBlocks = BanditSleepEngine.resolveOvernightSleep(
+            d.sleepBlocks, d.stepBlocks, d.storedHrTimed, LocalDate.now(zone), zone, settings.value.confirmedSleepWindowFor(LocalDate.now(zone))
+        )
         val totalSleepMin = overnightBlocks.size * 15
         val deepMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } }
         val remMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } }
         val lightMin = overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.LIGHT } }
+
+        fun fmtRingTs(ringEpoch: Long): String =
+            JRingProtocol.ringLocalEpochToInstant(ringEpoch, zone).atZone(zone).format(dtFmt)
+
+        val hrJson = d.storedHrTimed.sortedBy { it.first }.joinToString(", ") { (ts, bpm) ->
+            "{\"t\": \"${fmtRingTs(ts)}\", \"bpm\": $bpm}"
+        }
+        val stepJson = d.stepBlocks.sortedBy { it.ringEpochSec }.joinToString(", ") { b ->
+            "{\"t\": \"${fmtRingTs(b.ringEpochSec)}\", \"steps\": ${b.steps}, \"mins\": [${b.minuteSteps.joinToString(",")}]}"
+        }
+        val rawSleepJson = d.sleepBlocks.sortedBy { it.ringEpochSec }.joinToString(", ") { b ->
+            val dp = b.samples.count { it == SleepStageSample.DEEP }
+            val lt = b.samples.count { it == SleepStageSample.LIGHT }
+            val rm = b.samples.count { it == SleepStageSample.REM }
+            val aw = b.samples.count { it == SleepStageSample.AWAKE }
+            "{\"t\": \"${fmtRingTs(b.ringEpochSec)}\", \"deep\": $dp, \"light\": $lt, \"rem\": $rm, \"awake\": $aw}"
+        }
+        val resolvedSleepJson = overnightBlocks.sortedBy { it.ringEpochSec }.joinToString(", ") { b ->
+            val dp = b.samples.count { it == SleepStageSample.DEEP }
+            val lt = b.samples.count { it == SleepStageSample.LIGHT }
+            val rm = b.samples.count { it == SleepStageSample.REM }
+            val aw = b.samples.count { it == SleepStageSample.AWAKE }
+            "{\"t\": \"${fmtRingTs(b.ringEpochSec)}\", \"deep\": $dp, \"light\": $lt, \"rem\": $rm, \"awake\": $aw}"
+        }
+
         return buildString {
             appendLine("{")
             appendLine("  \"app\": \"Bandit\",")
@@ -969,7 +1108,11 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("  \"steps\": ${d.steps},")
             appendLine("  \"distanceMeters\": ${d.distanceMeters},")
             appendLine("  \"calories\": ${d.calories},")
-            appendLine("  \"sleep\": { \"totalMinutes\": $totalSleepMin, \"deepMinutes\": $deepMin, \"estRemMinutes\": $remMin, \"lightMinutes\": $lightMin }")
+            appendLine("  \"sleep\": { \"totalMinutes\": $totalSleepMin, \"deepMinutes\": $deepMin, \"estRemMinutes\": $remMin, \"lightMinutes\": $lightMin },")
+            appendLine("  \"rawHrTimed\": [$hrJson],")
+            appendLine("  \"rawStepBlocks\": [$stepJson],")
+            appendLine("  \"rawRingSleepBlocks\": [$rawSleepJson],")
+            appendLine("  \"resolvedSleepBlocks\": [$resolvedSleepJson]")
             append("}")
         }
     }

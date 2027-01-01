@@ -1,5 +1,8 @@
 package com.cmdzero.bandit.ui
 
+import java.time.Instant
+import android.app.TimePickerDialog
+import androidx.compose.ui.platform.LocalContext
 import com.cmdzero.bandit.health.BanditSleepEngine
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -568,13 +571,31 @@ fun SleepDetailPopout(
     isToday: Boolean,
     sleepGoalMinutes: Int,
     sleepDepth: SleepDepthAnalytics? = null,
+    confirmedWindow: Pair<Long, Long>? = null,
+    onConfirmSleepWindow: ((Long, Long) -> Unit)? = null,
+    onResetSleepWindow: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val c = LocalBanditColors.current
+    val context = LocalContext.current
     val zone = remember { ZoneId.systemDefault() }
-    val overnightBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) {
-        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(zone), zone)
+    val todayDate = remember { LocalDate.now(zone) }
+    val overnightBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, confirmedWindow) {
+        BanditSleepEngine.resolveOvernightSleep(
+            live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, zone, confirmedWindow
+        )
     }
+    val estBounds = remember(overnightBlocks, confirmedWindow) {
+        confirmedWindow ?: BanditSleepEngine.estimatedWindowBounds(overnightBlocks, zone)
+    }
+    val defaultBedSec = remember(estBounds, todayDate) {
+        estBounds?.first ?: todayDate.minusDays(1).atTime(23, 30).atZone(zone).toEpochSecond()
+    }
+    val defaultWakeSec = remember(estBounds, todayDate) {
+        estBounds?.second ?: todayDate.atTime(7, 30).atZone(zone).toEpochSecond()
+    }
+    var draftBedSec by remember(confirmedWindow, estBounds) { mutableStateOf(defaultBedSec) }
+    var draftWakeSec by remember(confirmedWindow, estBounds) { mutableStateOf(defaultWakeSec) }
     val totalMin = if (isToday) overnightBlocks.size * 15 else selectedPoint.sleepMinutes
     val deepMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) overnightBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
@@ -828,11 +849,223 @@ fun SleepDetailPopout(
                     .padding(16.dp)
             ) {
                 Text(
-                    text = "Wear your ring overnight and it will sync Deep, ~REM, and Light sleep automatically in the morning.",
+                    text = "Wear your ring overnight — or confirm your in-bed and wake times below so Bandit can fill in your sleep stages from HR & motion.",
                     fontFamily = GeistSans,
                     fontSize = 12.sp,
                     color = c.textSecondary
                 )
+            }
+        }
+
+        if (isToday && onConfirmSleepWindow != null) {
+            val bedZdt = Instant.ofEpochSecond(draftBedSec).atZone(zone)
+            val wakeZdt = Instant.ofEpochSecond(draftWakeSec).atZone(zone)
+            val spanMin = ((draftWakeSec - draftBedSec) / 60L).toInt().coerceAtLeast(0)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.bgPill)
+                    .border(1.dp, if (confirmedWindow != null) c.accentSleep.copy(alpha = 0.45f) else c.borderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (confirmedWindow != null) "BED & WAKE · CONFIRMED" else "CONFIRM BED & WAKE",
+                        fontFamily = GeistMono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 0.6.sp,
+                        color = if (confirmedWindow != null) c.accentSleep else c.textPrimary
+                    )
+                    Text(
+                        text = "${spanMin / 60}h ${spanMin % 60}m in bed",
+                        fontFamily = GeistMono,
+                        fontSize = 10.5.sp,
+                        color = c.textSecondary
+                    )
+                }
+                Text(
+                    text = "Confirm rough in-bed and wake times — Bandit locks the window and fills Deep, ~REM, and Light stages from your ring's HR and motion.",
+                    fontFamily = GeistSans,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // In Bed picker column
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.bgCard)
+                            .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("IN BED", fontFamily = GeistMono, fontSize = 9.5.sp, letterSpacing = 0.6.sp, color = c.textTertiary)
+                        Text(
+                            text = bedZdt.format(timeFmt),
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp,
+                            color = c.textPrimary,
+                            modifier = Modifier.clickable {
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        val d = if (h >= 18) todayDate.minusDays(1) else todayDate
+                                        val newBed = d.atTime(h, m).atZone(zone).toEpochSecond()
+                                        draftBedSec = newBed
+                                        if (draftWakeSec <= newBed + 1800L) {
+                                            draftWakeSec = newBed + 7 * 3600L
+                                        }
+                                    },
+                                    bedZdt.hour,
+                                    bedZdt.minute,
+                                    true
+                                ).show()
+                            }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { draftBedSec -= 900L }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("-15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        if (draftBedSec + 900L < draftWakeSec - 1800L) draftBedSec += 900L
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("+15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
+                            }
+                        }
+                    }
+
+                    // Out of Bed picker column
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.bgCard)
+                            .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("OUT OF BED", fontFamily = GeistMono, fontSize = 9.5.sp, letterSpacing = 0.6.sp, color = c.textTertiary)
+                        Text(
+                            text = wakeZdt.format(timeFmt),
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp,
+                            color = c.textPrimary,
+                            modifier = Modifier.clickable {
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        val newWake = todayDate.atTime(h, m).atZone(zone).toEpochSecond()
+                                        if (newWake > draftBedSec + 1800L) {
+                                            draftWakeSec = newWake
+                                        }
+                                    },
+                                    wakeZdt.hour,
+                                    wakeZdt.minute,
+                                    true
+                                ).show()
+                            }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        if (draftWakeSec - 900L > draftBedSec + 1800L) draftWakeSec -= 900L
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("-15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { draftWakeSec += 900L }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("+15m", fontFamily = GeistMono, fontSize = 10.sp, color = c.textSecondary)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.accentSleep.copy(alpha = 0.18f))
+                            .border(1.dp, c.accentSleep.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable { onConfirmSleepWindow(draftBedSec, draftWakeSec) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (confirmedWindow != null) "UPDATE & RE-FILL STAGES" else "CONFIRM & FILL STAGES",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            letterSpacing = 0.5.sp,
+                            color = c.accentSleep
+                        )
+                    }
+                    if (confirmedWindow != null && onResetSleepWindow != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.bgCard)
+                                .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+                                .clickable { onResetSleepWindow() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "AUTO",
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = c.textSecondary
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1811,7 +2044,7 @@ fun SleepDebtDetailPopout(
                 val d = runCatching { LocalDate.parse(pt.dateIso) }.getOrNull()
                 Triple(d?.format(dayFmt)?.uppercase() ?: pt.dateIso, d?.format(shortFmt)?.uppercase() ?: pt.dateIso.takeLast(2), pt.sleepMinutes)
             }
-        val todayMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15
+        val todayMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()).size * 15
         if (todayMin > 0) {
             past + Triple("LAST NIGHT", "NOW", todayMin)
         } else past

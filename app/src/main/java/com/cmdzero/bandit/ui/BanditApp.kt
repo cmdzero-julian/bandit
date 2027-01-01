@@ -1,5 +1,6 @@
 package com.cmdzero.bandit.ui
 
+import java.time.ZoneId
 import com.cmdzero.bandit.health.BanditSleepEngine
 import android.app.TimePickerDialog
 
@@ -152,8 +153,14 @@ fun BanditApp(
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsState()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
     val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsState()
+    val openSleepConfirm by viewModel.openSleepConfirmEvent.collectAsState()
 
     var currentTab by remember { mutableStateOf(BanditTab.TODAY) }
+    LaunchedEffect(openSleepConfirm) {
+        if (openSleepConfirm) {
+            currentTab = BanditTab.TODAY
+        }
+    }
     var currentDate by remember { mutableStateOf(LocalDate.now()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -335,7 +342,11 @@ fun BanditApp(
                                 onEstimateBp = { viewModel.runEstimatedBpCheck() },
                                 onOpenFitness = { currentTab = BanditTab.FITNESS },
                                 isPullingRing = isPullingRing,
-                                onPullRing = { viewModel.pullFromRingOnly() }
+                                onPullRing = { viewModel.pullFromRingOnly() },
+                                openSleepConfirm = openSleepConfirm,
+                                onConsumeOpenSleepConfirm = { viewModel.consumeOpenSleepConfirm() },
+                                onConfirmSleepWindow = { sSec, eSec -> viewModel.confirmSleepWindow(sSec, eSec) },
+                                onResetSleepWindow = { viewModel.resetSleepWindowToAuto() }
                             )
 
                             BanditTab.FITNESS -> FitnessScreen(
@@ -637,12 +648,24 @@ private fun TodayScreen(
     onEstimateBp: () -> Unit,
     onOpenFitness: () -> Unit,
     isPullingRing: Boolean,
-    onPullRing: () -> Unit
+    onPullRing: () -> Unit,
+    openSleepConfirm: Boolean = false,
+    onConsumeOpenSleepConfirm: () -> Unit = {},
+    onConfirmSleepWindow: (Long, Long) -> Unit = { _, _ -> },
+    onResetSleepWindow: () -> Unit = {}
 ) {
     val todayDate = LocalDate.now()
     var selectedDate by remember { mutableStateOf(todayDate) }
     var activePopout by remember { mutableStateOf(TodayPopout.NONE) }
     val isToday = selectedDate == todayDate
+    LaunchedEffect(openSleepConfirm) {
+        if (openSleepConfirm) {
+            selectedDate = todayDate
+            activePopout = TodayPopout.SLEEP
+            onConsumeOpenSleepConfirm()
+        }
+    }
+    val confirmedSleepWin = settings.confirmedSleepWindowFor(todayDate)
 
     val savedTrends = remember(settings.dailyTrendsCsv) {
         BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv)
@@ -656,8 +679,8 @@ private fun TodayScreen(
         heightCm = settings.profileHeightCm,
         sex = settings.profileSex
     )
-    val todaySleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate) {
-        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate)
+    val todaySleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, confirmedSleepWin) {
+        BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, ZoneId.systemDefault(), confirmedSleepWin)
     }
     val todayPoint = DailyTrendPoint(
         dateIso = todayDate.toString(),
@@ -725,11 +748,108 @@ private fun TodayScreen(
 
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val estBounds = remember(todaySleepBlocks) { BanditSleepEngine.estimatedWindowBounds(todaySleepBlocks) }
+            val showMorningConfirm = isToday &&
+                confirmedSleepWin == null &&
+                estBounds != null &&
+                todaySleepBlocks.isNotEmpty() &&
+                LocalTime.now().hour in 4..16
+            if (showMorningConfirm && estBounds != null) {
+                val zone = remember { ZoneId.systemDefault() }
+                val hmFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+                val bedStr = Instant.ofEpochSecond(estBounds.first).atZone(zone).format(hmFmt)
+                val wakeStr = Instant.ofEpochSecond(estBounds.second).atZone(zone).format(hmFmt)
+                val estMin = todaySleepBlocks.size * 15
+                val c = LocalBanditColors.current
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = c.bgCard,
+                    border = BorderStroke(1.dp, c.accentSleep.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CONFIRM LAST NIGHT'S SLEEP",
+                                fontFamily = GeistMono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.6.sp,
+                                color = c.accentSleep
+                            )
+                            Text(
+                                text = "${estMin / 60}h ${estMin % 60}m",
+                                fontFamily = GeistMono,
+                                fontSize = 11.sp,
+                                color = c.textSecondary
+                            )
+                        }
+                        Text(
+                            text = "Estimated $bedStr → $wakeStr. Confirm or adjust your in-bed & wake times so Bandit can lock your sleep stages.",
+                            fontFamily = GeistSans,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = c.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(c.accentSleep.copy(alpha = 0.18f))
+                                    .border(1.dp, c.accentSleep.copy(alpha = 0.55f), RoundedCornerShape(11.dp))
+                                    .clickable { onConfirmSleepWindow(estBounds.first, estBounds.second) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "CONFIRM",
+                                    fontFamily = GeistMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.5.sp,
+                                    color = c.accentSleep
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(c.bgPill)
+                                    .border(1.dp, c.borderSubtle, RoundedCornerShape(11.dp))
+                                    .clickable { activePopout = TodayPopout.SLEEP }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "ADJUST TIMES",
+                                    fontFamily = GeistMono,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.5.sp,
+                                    color = c.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             BevelHeroTrioCard(
                 live = live,
                 recovery = effectiveRecovery,
                 overrideSleepMinutes = if (isToday) null else selectedPoint.sleepMinutes,
                 overrideSteps = if (isToday) null else selectedPoint.steps,
+                confirmedSleepWindow = confirmedSleepWin,
                 onOpenStrain = { activePopout = TodayPopout.ACTIVITY },
                 onOpenRecovery = { activePopout = TodayPopout.HEART_RATE },
                 onOpenSleep = { activePopout = TodayPopout.SLEEP }
@@ -790,7 +910,8 @@ private fun TodayScreen(
             SevenDayTrendsCard(
                 trends = BanditPreferences.parseDailyTrends(settings.dailyTrendsCsv),
                 live = live,
-                recovery = recovery
+                recovery = recovery,
+                confirmedSleepWindow = confirmedSleepWin
             )
         }
     }
@@ -832,6 +953,9 @@ private fun TodayScreen(
             isToday = isToday,
             sleepGoalMinutes = settings.sleepGoalMinutes,
             sleepDepth = fullAnalytics.sleepDepth,
+            confirmedWindow = confirmedSleepWin,
+            onConfirmSleepWindow = onConfirmSleepWindow,
+            onResetSleepWindow = onResetSleepWindow,
             onDismiss = { activePopout = TodayPopout.NONE }
         )
         TodayPopout.HEART_RATE -> HeartRateDetailPopout(
@@ -1563,7 +1687,8 @@ private fun HealthMonitorGrid(
     onOpenSpo2Popout: () -> Unit
 ) {
     val c = LocalBanditColors.current
-    val overnightSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) { BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed) }
+    val confirmedSleepWin = settings.confirmedSleepWindowFor()
+    val overnightSleepBlocks = remember(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, confirmedSleepWin) { BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), confirmedSleepWin) }
     val deepMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.DEEP } } else selectedPoint.deepMinutes
     val remMin = if (isToday) overnightSleepBlocks.sumOf { b -> b.samples.count { it == SleepStageSample.REM } } else selectedPoint.remMinutes
     val totalSleep = if (isToday) overnightSleepBlocks.size * 15 else selectedPoint.sleepMinutes
@@ -1913,19 +2038,22 @@ private enum class TrendMetric(val label: String) {
 private fun SevenDayTrendsCard(
     trends: List<DailyTrendPoint>,
     live: RingLiveData,
-    recovery: RecoveryBreakdown
+    recovery: RecoveryBreakdown,
+    confirmedSleepWindow: Pair<Long, Long>? = null
 ) {
     val c = LocalBanditColors.current
     var selected by remember { mutableStateOf(TrendMetric.READINESS) }
 
     // Ensure today appears immediately even before the second day accumulates
-    val todayIso = LocalDate.now().toString()
-    val displayPoints = remember(trends, live.steps, live.sleepBlocks.size, recovery.readinessScore, recovery.rhrBpm) {
+    val todayDate = LocalDate.now()
+    val todayIso = todayDate.toString()
+    val displayPoints = remember(trends, live.steps, live.sleepBlocks.size, recovery.readinessScore, recovery.rhrBpm, confirmedSleepWindow) {
         val map = trends.associateBy { it.dateIso }.toMutableMap()
         val prevToday = map[todayIso]
+        val resolvedMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, todayDate, ZoneId.systemDefault(), confirmedSleepWindow).size * 15
         map[todayIso] = DailyTrendPoint(
             dateIso = todayIso,
-            sleepMinutes = maxOf(BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15, prevToday?.sleepMinutes ?: 0),
+            sleepMinutes = if (confirmedSleepWindow != null) resolvedMin else maxOf(resolvedMin, prevToday?.sleepMinutes ?: 0),
             readinessScore = recovery.readinessScore ?: (prevToday?.readinessScore ?: 0),
             rhrBpm = recovery.rhrBpm ?: (prevToday?.rhrBpm ?: 0),
             strainScore = maxOf(recovery.strainScore, prevToday?.strainScore ?: 0),
@@ -3737,7 +3865,7 @@ private fun HrZonesAndSleepDebtCard(
 
     val goalMin = settings.sleepGoalMinutes.coerceIn(300, 600)
     val recentSleep = trends.takeLast(7).map { it.sleepMinutes }.filter { it > 0 }
-    val todayOvernightMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed).size * 15
+    val todayOvernightMin = BanditSleepEngine.resolveOvernightSleep(live.sleepBlocks, live.stepBlocks, live.storedHrTimed, LocalDate.now(), ZoneId.systemDefault(), settings.confirmedSleepWindowFor()).size * 15
     val avgSleepMin = if (recentSleep.isNotEmpty()) recentSleep.average().roundToInt() else todayOvernightMin
     val debtMin = if (recentSleep.isNotEmpty()) {
         recentSleep.sumOf { (goalMin - it).coerceAtLeast(0) }
