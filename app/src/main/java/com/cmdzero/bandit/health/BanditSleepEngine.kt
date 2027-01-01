@@ -39,7 +39,7 @@ object BanditSleepEngine {
             .sortedBy { it.first }
 
         // Overnight search window: 19:00 on (targetDate - 1) through 14:00 on targetDate (capped at now)
-        val winStart = targetDate.minusDays(1).atTime(19, 0).atZone(zone).toEpochSecond()
+        val winStart = targetDate.minusDays(1).atTime(20, 30).atZone(zone).toEpochSecond()
         val nowSec = Instant.now().epochSecond
         val winEnd = minOf(targetDate.atTime(14, 0).atZone(zone).toEpochSecond(), nowSec)
 
@@ -149,29 +149,34 @@ object BanditSleepEngine {
         val p25Hr = quietHrs[((quietHrs.size - 1) * 0.25).toInt().coerceIn(0, quietHrs.lastIndex)]
         val medianNightHr = quietHrs[quietHrs.size / 2]
 
-        // Sleep HR ceiling: below awake daytime baseline (if available) and close to overnight quiet band
+        // Sleep HR ceiling: must drop meaningfully below daytime awake median and stay near overnight quiet band
         val sleepHrCeiling = if (daytimeMedian != null && daytimeMedian > p25Hr + 6.0) {
-            minOf(daytimeMedian - 3.5, p25Hr + 13.0).coerceAtLeast(medianNightHr + 4.0)
+            minOf(daytimeMedian - 5.0, p25Hr + 8.5).coerceAtLeast(medianNightHr + 2.5)
         } else {
-            (p25Hr + 12.0).coerceAtLeast(medianNightHr + 5.0)
+            (p25Hr + 8.5).coerceAtLeast(medianNightHr + 3.0)
         }
 
-        // Classify each 15-minute slot as asleep candidate vs awake
+        // Classify each 15-minute slot as asleep candidate vs awake.
+        // Before 23:30 (evening couch/TV hours), require stricter zero-movement + deeper HR dip (or ring 0x11 confirmation)
+        // so sitting still watching TV never pulls bedtime hours too early.
         val isAsleepSlot = BooleanArray(slots.size) { idx ->
             val f = slots[idx]
             if (!f.worn) return@BooleanArray false
             val hr = f.hrAvg ?: return@BooleanArray false
+            val localHour = Instant.ofEpochSecond(f.slotSec).atZone(zone).hour
+            val isEvening = localHour in 20..22
             val ringSaysAsleep = f.ringHint != null &&
                 f.ringHint.samples.count { it != SleepStageSample.AWAKE } >= 8
-            val veryStill = f.steps <= 4
-            val calmHr = hr <= sleepHrCeiling
-            // Allow ring hint to confirm light sleep when movement is minimal and HR isn't spiking
-            (veryStill && calmHr) || (ringSaysAsleep && f.steps <= 12 && hr <= sleepHrCeiling + 5.0)
+            if (isEvening) {
+                (f.steps == 0 && hr <= p25Hr + 4.5) || (ringSaysAsleep && f.steps <= 4 && hr <= sleepHrCeiling)
+            } else {
+                val veryStill = f.steps <= 3
+                val calmHr = hr <= sleepHrCeiling
+                (veryStill && calmHr) || (ringSaysAsleep && f.steps <= 10 && hr <= sleepHrCeiling + 4.0)
+            }
         }
 
-        // Smooth isolated 1-slot (15m) false dips or brief awake twitches:
-        //  - A single 15m still slot surrounded by awake is NOT sleep
-        //  - A single 15m awake slot surrounded by asleep stays part of the sleep window (marked AWAKE later)
+        // Group contiguous asleep slots into episodes (require >= 45m before midnight, >= 30m after midnight)
         val episodes = mutableListOf<IntRange>()
         var i = 0
         while (i < slots.size) {
@@ -181,8 +186,9 @@ object BanditSleepEngine {
             }
             var j = i
             while (j < slots.size && isAsleepSlot[j]) j++
-            // Require at least 2 contiguous slots (30 min) to count as a real sleep episode
-            if ((j - i) >= 2) {
+            val startHour = Instant.ofEpochSecond(slots[i].slotSec).atZone(zone).hour
+            val minSlots = if (startHour in 20..23) 3 else 2
+            if ((j - i) >= minSlots) {
                 episodes += i until j
             }
             i = j
@@ -192,7 +198,11 @@ object BanditSleepEngine {
             return JRingProtocol.overnightSleepBlocksForDate(ringSleepBlocks, targetDate, zone)
         }
 
-        // Merge episodes belonging to the same night (including early wakeup + back-to-sleep gaps up to 3.5h)
+        // Asymmetric gap merging:
+        // - Evening/bedtime side (gap starts before 03:00): only bridge tiny <= 30m gaps (2 slots) so
+        //   evening couch-sitting never merges into your actual bedtime hours later.
+        // - Morning side (gap starts >= 03:00): bridge up to 3.5h (14 slots) so waking up early and
+        //   going back to sleep stays stitched into one continuous night.
         val mergedRanges = mutableListOf<IntRange>()
         for (ep in episodes) {
             val prev = mergedRanges.lastOrNull()
@@ -200,7 +210,10 @@ object BanditSleepEngine {
                 mergedRanges += ep
             } else {
                 val gapSlots = ep.first - prev.last - 1
-                if (gapSlots <= 14) { // up to 3.5 hours awake gap between sleep chunks
+                val gapStartHour = Instant.ofEpochSecond(slots[prev.last].slotSec).atZone(zone).hour
+                val isMorningGap = gapStartHour in 4..12
+                val maxAllowedGap = if (isMorningGap) 14 else 2
+                if (gapSlots <= maxAllowedGap) {
                     mergedRanges[mergedRanges.lastIndex] = prev.first..ep.last
                 } else {
                     mergedRanges += ep

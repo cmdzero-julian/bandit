@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = ciRun ?: 8
-        versionName = "0.2.26-alpha"
+        versionName = "0.2.27-alpha"
     }
 
     signingConfigs {
