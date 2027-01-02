@@ -148,54 +148,98 @@ class HealthConnectManager(private val context: Context) {
      * paired with Health Connect + ring HR samples in each workout window to compute
      * Zone 1–5 minutes and Cardio Load. Never writes imported sessions back to Health Connect.
      */
+    @Volatile
+    var lastWorkoutReadDiagnostic: String = ""
+        private set
+
     suspend fun readRecentWorkouts(
         maxHrBpm: Int,
         ringHrTimed: List<Pair<Long, Int>>,
-        lookbackDays: Long = 14
+        lookbackDays: Long = 30
     ): List<ExternalWorkoutSession> {
-        val client = clientOrNull() ?: return emptyList()
+        val client = clientOrNull() ?: run {
+            lastWorkoutReadDiagnostic = "Health Connect unavailable"
+            return emptyList()
+        }
         val granted = runCatching { client.permissionController.getGrantedPermissions() }
             .getOrDefault(emptySet())
         if (!granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
+            lastWorkoutReadDiagnostic = "Read Exercise permission not granted"
             return emptyList()
         }
 
         val now = Instant.now()
-        val since = now.minus(lookbackDays, ChronoUnit.DAYS)
+        // Cap at 29 days to stay strictly inside Health Connect's 30-day non-historical read window
+        val safeLookback = lookbackDays.coerceIn(1L, 29L)
+        val since = now.minus(safeLookback, ChronoUnit.DAYS)
         val zone = ZoneId.systemDefault()
         val safeMaxHr = maxHrBpm.coerceIn(130, 220)
 
-        val sessions = runCatching {
-            client.readRecords(
-                ReadRecordsRequest(
-                    recordType = ExerciseSessionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(since, now)
+        // Paginated newest-first read so recent workouts are never cut off by page 1
+        val sessions = mutableListOf<ExerciseSessionRecord>()
+        var sessionError: String? = null
+        runCatching {
+            var pageToken: String? = null
+            var pages = 0
+            do {
+                val resp = client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = ExerciseSessionRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(since, now),
+                        ascendingOrder = false,
+                        pageSize = 200,
+                        pageToken = pageToken
+                    )
                 )
-            ).records
-        }.getOrDefault(emptyList())
+                sessions += resp.records
+                pageToken = resp.pageToken
+                pages++
+            } while (pageToken != null && pages < 5 && sessions.size < 200)
+        }.onFailure { err ->
+            sessionError = err.message ?: err.javaClass.simpleName
+        }
 
-        if (sessions.isEmpty()) return emptyList()
+        if (sessionError != null) {
+            lastWorkoutReadDiagnostic = "Health Connect read error: $sessionError"
+            return emptyList()
+        }
+        if (sessions.isEmpty()) {
+            lastWorkoutReadDiagnostic = "0 exercise sessions in Health Connect (last ${safeLookback}d) — check that Google Health / Strava has Write Exercise enabled in Health Connect."
+            return emptyList()
+        }
 
-        // Collect HR samples from Health Connect (if READ_HEART_RATE granted) + local ring HR
+        // Collect HR samples from Health Connect (paginated newest-first so 10m per-reading records don't truncate recent days!)
         val allHrPoints = mutableListOf<Pair<Long, Int>>() // epochSec -> bpm
         if (granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
-            val hrRecords = runCatching {
-                client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = HeartRateRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(since, now)
+            val oldestWorkoutStart = sessions.minOfOrNull { it.startTime }?.minusSeconds(600L) ?: since
+            val hrSince = if (oldestWorkoutStart.isAfter(since)) oldestWorkoutStart else since
+            runCatching {
+                var hrToken: String? = null
+                var hrPages = 0
+                do {
+                    val resp = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = HeartRateRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(hrSince, now),
+                            ascendingOrder = false,
+                            pageSize = 1000,
+                            pageToken = hrToken
+                        )
                     )
-                ).records
-            }.getOrDefault(emptyList())
-            hrRecords.forEach { rec ->
-                rec.samples.forEach { s ->
-                    val bpm = s.beatsPerMinute.toInt()
-                    if (bpm in 35..230) {
-                        allHrPoints += s.time.epochSecond to bpm
+                    resp.records.forEach { rec ->
+                        rec.samples.forEach { s ->
+                            val bpm = s.beatsPerMinute.toInt()
+                            if (bpm in 35..230) {
+                                allHrPoints += s.time.epochSecond to bpm
+                            }
+                        }
                     }
-                }
+                    hrToken = resp.pageToken
+                    hrPages++
+                } while (hrToken != null && hrPages < 6)
             }
         }
+        lastWorkoutReadDiagnostic = "Read ${sessions.size} session(s) from Health Connect (${safeLookback}d)"
         ringHrTimed.forEach { (ringTs, bpm) ->
             if (bpm in 35..230) {
                 val epoch = JRingProtocol.ringLocalEpochToInstant(ringTs, zone).epochSecond

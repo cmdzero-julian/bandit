@@ -115,6 +115,9 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
     private val _isLoadingWorkouts = MutableStateFlow(false)
     val isLoadingWorkouts: StateFlow<Boolean> = _isLoadingWorkouts.asStateFlow()
 
+    private val _workoutReadDiagnostic = MutableStateFlow("")
+    val workoutReadDiagnostic: StateFlow<String> = _workoutReadDiagnostic.asStateFlow()
+
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
@@ -426,9 +429,10 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 val list = healthConnect.readRecentWorkouts(
                     maxHrBpm = settings.value.maxHrBpm,
                     ringHrTimed = liveData.value.storedHrTimed,
-                    lookbackDays = 14
+                    lookbackDays = 29
                 )
                 _importedWorkouts.value = list
+                _workoutReadDiagnostic.value = healthConnect.lastWorkoutReadDiagnostic
                 // Auto-calibrate ring steps-to-distance stride using GPS workouts from Fit/Strava (persisted permanently)
                 val cal = healthConnect.calibrateStrideFromWorkouts(
                     ringStepBlocks = liveData.value.stepBlocks,
@@ -480,7 +484,7 @@ class BanditViewModel(app: Application) : AndroidViewModel(app) {
                 if (showFeedback) {
                     val fitCount = list.count { !it.isFromBandit }
                     showToast(
-                        if (list.isEmpty()) "No workouts found in Health Connect (last 14d)"
+                        if (list.isEmpty()) healthConnect.lastWorkoutReadDiagnostic.ifBlank { "No workouts found in Health Connect (last 29d)" }
                         else "Loaded ${list.size} workouts ($fitCount external)"
                     )
                 }

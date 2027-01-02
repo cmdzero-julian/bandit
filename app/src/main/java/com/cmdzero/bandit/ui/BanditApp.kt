@@ -145,6 +145,7 @@ fun BanditApp(
     val hcReadWorkoutsGranted by viewModel.hcReadWorkoutsGranted.collectAsState()
     val importedWorkouts by viewModel.importedWorkouts.collectAsState()
     val isLoadingWorkouts by viewModel.isLoadingWorkouts.collectAsState()
+    val workoutDiagnostic by viewModel.workoutReadDiagnostic.collectAsState()
     val themeOverride by viewModel.themeModeOverride.collectAsState()
     val themeMode = themeOverride ?: settings.themeMode
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
@@ -343,6 +344,7 @@ fun BanditApp(
                                 onOpenFitness = { currentTab = BanditTab.FITNESS },
                                 isPullingRing = isPullingRing,
                                 onPullRing = { viewModel.pullFromRingOnly() },
+                                importedWorkouts = importedWorkouts,
                                 openSleepConfirm = openSleepConfirm,
                                 onConsumeOpenSleepConfirm = { viewModel.consumeOpenSleepConfirm() },
                                 onConfirmSleepWindow = { sSec, eSec -> viewModel.confirmSleepWindow(sSec, eSec) },
@@ -359,6 +361,7 @@ fun BanditApp(
                                 hcReadWorkoutsGranted = hcReadWorkoutsGranted,
                                 isLoadingWorkouts = isLoadingWorkouts,
                                 importedWorkouts = importedWorkouts,
+                                workoutDiagnostic = workoutDiagnostic,
                                 onMeasureHrr = { viewModel.runHrrCooldownCheck() },
                                 onGrantHealthPermissions = onRequestHealthPermissions,
                                 onRefreshWorkouts = { viewModel.refreshImportedWorkouts(showFeedback = true) },
@@ -649,6 +652,7 @@ private fun TodayScreen(
     onOpenFitness: () -> Unit,
     isPullingRing: Boolean,
     onPullRing: () -> Unit,
+    importedWorkouts: List<ExternalWorkoutSession> = emptyList(),
     openSleepConfirm: Boolean = false,
     onConsumeOpenSleepConfirm: () -> Unit = {},
     onConfirmSleepWindow: (Long, Long) -> Unit = { _, _ -> },
@@ -737,12 +741,13 @@ private fun TodayScreen(
         )
     }
 
-    val fullAnalytics = remember(live, settings, effectiveRecovery, savedTrends) {
+    val fullAnalytics = remember(live, settings, effectiveRecovery, savedTrends, importedWorkouts) {
         BanditHealthAnalytics.compute(
             live = live,
             settings = settings,
             recovery = effectiveRecovery,
-            trends = savedTrends
+            trends = savedTrends,
+            todayWorkouts = importedWorkouts
         )
     }
 
@@ -2217,6 +2222,7 @@ private fun FitnessScreen(
     hcReadWorkoutsGranted: Boolean,
     isLoadingWorkouts: Boolean,
     importedWorkouts: List<ExternalWorkoutSession>,
+    workoutDiagnostic: String = "",
     onMeasureHrr: () -> Unit,
     onGrantHealthPermissions: () -> Unit,
     onRefreshWorkouts: () -> Unit,
@@ -2271,6 +2277,7 @@ private fun FitnessScreen(
                 hcReadGranted = hcReadWorkoutsGranted,
                 isLoading = isLoadingWorkouts,
                 workouts = importedWorkouts,
+                diagnostic = workoutDiagnostic,
                 onGrantPermissions = onGrantHealthPermissions,
                 onRefresh = onRefreshWorkouts,
                 onSelectWorkout = { selectedWorkout = it }
@@ -2328,10 +2335,12 @@ private fun SyncedWorkoutsCard(
     hcReadGranted: Boolean,
     isLoading: Boolean,
     workouts: List<ExternalWorkoutSession>,
+    diagnostic: String = "",
     onGrantPermissions: () -> Unit,
     onRefresh: () -> Unit,
     onSelectWorkout: (ExternalWorkoutSession) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val c = LocalBanditColors.current
     val zone = remember { java.time.ZoneId.systemDefault() }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM · HH:mm") }
@@ -2416,20 +2425,47 @@ private fun SyncedWorkoutsCard(
                     }
                 }
             } else if (workouts.isEmpty()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(c.bgCanvas)
-                        .padding(14.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "No workouts in the last 14 days yet. Start one in Google Health (or Bandit) and sync your ring—Zone 1, 2 & 3 splits will appear here automatically.",
+                        text = diagnostic.ifBlank {
+                            "No workouts found in Health Connect (last 29 days). Make sure Google Health / Strava has Write Exercise enabled in Health Connect."
+                        },
                         fontFamily = GeistSans,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = c.textSecondary
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.bgPill)
+                            .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)
+                                    )
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Open Health Connect Permissions",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            color = c.textPrimary
+                        )
+                    }
                 }
             } else {
                 workouts.take(10).forEachIndexed { idx, w ->
